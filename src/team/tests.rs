@@ -316,6 +316,7 @@ fn existing_workspace_defaults_to_local_and_saves_only_valid_connection_settings
     let cloud = Connection {
         backend: Backend::OllamaAccount,
         model: "gemma4:cloud".into(),
+        ..Connection::default()
     };
     assert!(
         hub.save_connection(cloud.clone(), || Err("Access denied".into()))
@@ -341,3 +342,37 @@ fn existing_workspace_defaults_to_local_and_saves_only_valid_connection_settings
 }
 
 mod computers;
+
+#[test]
+fn shared_snapshots_remain_stable_after_a_new_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path());
+    let before = hub.snapshot();
+    assert!(Arc::ptr_eq(&before, &hub.snapshot()));
+    hub.activity(1, "Saved a file".into()).unwrap();
+    let after = hub.snapshot();
+    assert!(!Arc::ptr_eq(&before, &after));
+    assert_ne!(before[0].entries.len(), after[0].entries.len());
+}
+
+#[test]
+fn provider_permission_is_single_use_and_addressed_to_the_requesting_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path());
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| hub.request_permission(&hub.snapshot()[1], "Open document"));
+        let start = Instant::now();
+        let (id, description) = loop {
+            if let Some(request) = hub.pending_permission() {
+                break request;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            std::thread::yield_now();
+        };
+        assert!(description.contains("Finch") && description.contains("Open document"));
+        hub.answer_permission(id, false);
+        hub.answer_permission(id, true);
+        assert!(!worker.join().unwrap());
+        assert!(hub.pending_permission().is_none());
+    });
+}

@@ -53,8 +53,14 @@ pub mod mac {
         if value.len() > 4096 || value.is_empty() || !value.bytes().all(|c| c.is_ascii_graphic()) {
             return Err("Paste an API key without whitespace or control characters.".into());
         }
-        let account = CString::new(account).unwrap();
-        let value = CString::new(value).unwrap();
+        store_secret(account, value)
+    }
+    pub fn store_secret(account: &str, value: &str) -> Result<(), String> {
+        if value.is_empty() || value.len() > 64 * 1024 {
+            return Err("The credential is empty or too large for this connection.".into());
+        }
+        let account = CString::new(account).map_err(|_| "Invalid Keychain account.")?;
+        let value = CString::new(value).map_err(|_| "Invalid credential.")?;
         check(unsafe { qs_store_key(account.as_ptr(), value.as_ptr()) })
     }
     pub fn remove(account: &str) -> Result<(), String> {

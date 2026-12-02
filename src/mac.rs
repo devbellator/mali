@@ -12,6 +12,9 @@ unsafe extern "C" {
     fn qs_reply(text: *const c_char, success: bool);
     fn qs_voice_status() -> *const c_char;
     fn qs_voice_options();
+    fn qs_other_reply(text: *const c_char);
+    fn qs_speech_scope() -> isize;
+    fn qs_set_speech_scope(scope: isize);
 }
 
 struct App {
@@ -83,4 +86,19 @@ pub fn status() -> String {
 }
 pub fn options() {
     unsafe { qs_voice_options() }
+}
+
+pub fn other_reply(text: &str) {
+    if APP.get().is_some() {
+        let text = CString::new(text.replace('\0', " ")).unwrap();
+        unsafe { qs_other_reply(text.as_ptr()) };
+    }
+}
+
+pub fn speech_scope() -> isize {
+    unsafe { qs_speech_scope() }
+}
+
+pub fn set_speech_scope(scope: isize) {
+    unsafe { qs_set_speech_scope(scope) }
 }

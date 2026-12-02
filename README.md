@@ -8,12 +8,16 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 | Connection | Setup |
 | --- | --- |
+| ChatGPT | Choose **Sign in with ChatGPT**, allow plan usage in the browser, then select an account and one of its available models. The free local app supports eligible ChatGPT Plus and Pro plans. [Sign in with ChatGPT](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) |
+| Claude Code | Install Claude Code and choose **Sign in with Claude Code**. Use a Claude account with Claude Code access. Mali runs the official client for each task. [Claude Code setup](https://code.claude.com/docs/en/setup) |
+| Grok | Install the Grok CLI. Choose **Sign in with Grok CLI**, complete the provider login, then save. The client uses its own account session. [Grok CLI](https://docs.grok.com/build/cli/headless-scripting) |
+| Google Antigravity | Install Antigravity CLI, choose **Sign in with Google Antigravity CLI**, and sign in to a Google account with Antigravity access. [Google’s client guide](https://antigravity.google/docs/cli/acp) |
 | Ollama on this device | Start [Ollama](https://ollama.com/download) and select your installed model under each teammate’s profile. The starter tag is `qwen3:4b`. |
 | Ollama account | Select **Open Ollama to sign in** and sign in to your account. Choose a cloud tag such as `gemma4:cloud`, then **Save connection**. Your Ollama plan’s usage limits apply. [Ollama Cloud](https://docs.ollama.com/cloud) |
 | Ollama Cloud API | Paste an [Ollama API key](https://ollama.com/settings/keys), choose a hosted model such as `gemma4:31b`, then save. |
-| Grok (xAI API) | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model such as `grok-4.7`. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
+| xAI API key | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model such as `grok-4.7`. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
 
-Ollama is the subscription connection available in this release. OpenAI offers a separate Sign in with ChatGPT integration for local open-source apps and eligible Plus and Pro accounts. Mali does not yet include that connection. [OpenAI’s integration guide](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)
+ChatGPT credentials stay in macOS Keychain. The other three clients manage their own credentials. Each native task starts in an empty temporary folder. Mali’s tools provide access to the teammate’s files, handoffs and enabled Linux desktop. Grok’s workspace sandbox also permits host file reads and network access. Google uses its locally available sandbox and permission settings. When a client requests approval for an action, Mali shows the request in the app. Each provider sets account eligibility and usage limits.
 
 Cloud model selection applies to all teammates. Tasks send recent conversation, role instructions, and any file contents the agent reads to that provider. A switch applies to future tasks and can include earlier chat in their context. On macOS, pasted keys are stored in the login Keychain. To replace one, paste the new value and save. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Saving the connection validates its settings locally. The first task checks access with the provider.
 
@@ -35,7 +39,7 @@ The local app must be running and the Mac awake for agents to work. A guest has 
 - Closing the Mac window leaves Mali available from its speech-bubble menu bar icon. Pick **Open Mali** to return or **Quit Mali** to exit. Choose **Open at Login** on macOS 13 or later to launch on future sign-ins. macOS may ask you to approve the login item.
 - Select your teammate, then use the menu bar item **Listen for “Daddy’s home”**. Grant Microphone and Speech Recognition access. Say **“Daddy’s home, draft a kickoff checklist”**, or say the wake phrase, pause, and give the command within 12 seconds. Pause briefly at the end to submit. **Pause listening** releases the microphone.
 - Wake detection and English transcription run on this Mac while it is awake and Mali is running. On-device US English speech recognition and a microphone are required. The app sends the recognized command to the selected teammate and stores it in the conversation. Ambient transcripts stay in memory and Mali does not save recordings. Anyone in microphone range who says the phrase can activate it.
-- For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. Spoken replies apply to voice commands. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
+- For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. In **Connection & settings → Voice → Read replies aloud**, choose **Off**, **Voice commands**, or **All replies**. All replies includes new final answers to typed and spoken tasks and final answers from delegated teammates. Activity, errors and earlier chat entries stay silent. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
 
 ### Use your own voice with Pocket TTS
 
@@ -47,7 +51,7 @@ The local app must be running and the Mac awake for agents to work. A guest has 
 uvx pocket-tts serve --host 127.0.0.1 --port 7984 --default-voice "$HOME/Music/my-voice.wav"
 ```
 
-4. Choose **Use local Pocket TTS** from Mali’s menu bar. It plays a greeting, then uses that voice for replies to spoken commands. Mali sends reply text to the loopback server and plays the returned audio. Your recording stays on your Mac. The first run downloads model weights. [Pocket TTS source](https://github.com/kyutai-labs/pocket-tts) · [Server options](https://kyutai-labs.github.io/pocket-tts/CLI%20Commands/serve/)
+4. Choose **Use local Pocket TTS** from Mali’s menu bar. It uses your reference voice for the replies selected under **Read replies aloud**. Mali sends reply text to the loopback server and plays the returned audio. Your recording stays on your Mac. The first run downloads model weights. [Pocket TTS source](https://github.com/kyutai-labs/pocket-tts) · [Server options](https://kyutai-labs.github.io/pocket-tts/CLI%20Commands/serve/)
 
 ## Try a handoff
 
@@ -71,7 +75,20 @@ Install stable Rust and the native build tools for your platform. On macOS, use 
 ./bundle-macos.sh
 ```
 
-Open `dist/Mali.app`. The script uses a local ad hoc signature. For source builds on other desktop platforms, use `cargo run --release --locked`. The menu bar, wake listening, Keychain and Personal Voice integrations are specific to macOS.
+Open `dist/Mali.app`. The script also writes `dist/Mali-Mac.zip`. By default it signs locally, and Gatekeeper can show the unverified-app warning for a downloaded copy. For source builds on other desktop platforms, use `cargo run --release --locked`. The menu bar, wake listening, Keychain and Personal Voice integrations are specific to macOS.
+
+### Distribute a notarized Mac build
+
+Install a **Developer ID Application** certificate and its private key in your Mac’s Keychain using your Apple Developer Program account. Use Xcode’s notarytool to store your Apple notarization credentials locally. The first command prompts for them. Substitute your exact certificate name in the second command. [Apple’s Developer ID guide](https://developer.apple.com/developer-id/)
+
+```sh
+xcrun notarytool store-credentials MaliNotary
+MALI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" MALI_NOTARY_PROFILE=MaliNotary ./bundle-macos.sh --notarize
+```
+
+The distribution build signs with the hardened runtime and a secure timestamp, waits for Apple’s acceptance, staples the ticket to the app and checks the extracted ZIP with Gatekeeper before exposing the files. Publish that ZIP with your GitHub release. The v0.6.0 download is ad-hoc signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+### Tests
 
 ```sh
 cargo test --locked
@@ -85,6 +102,8 @@ The model_driven_consultation command uses a temporary loopback model server to 
 ```sh
 clang -fobjc-arc -framework Foundation native/wake.m native/wake_test.m -o /tmp/mali-wake-test
 /tmp/mali-wake-test
+clang -fobjc-arc -fblocks -framework Foundation -framework AppKit -framework AVFoundation -framework ServiceManagement -framework Speech native/speech_test.m native/wake.m native/pocket.m -o /tmp/mali-speech-test
+/tmp/mali-speech-test
 ```
 
 On a Mac with audio output, run `python3 native/test_pocket.py` to check Pocket TTS playback using a short silent WAV. Stop the local Pocket TTS server first so the fixture can use port 7984.

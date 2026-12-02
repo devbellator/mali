@@ -17,6 +17,8 @@
 @property(nonatomic) SFSpeechRecognitionTask *task;
 @property(nonatomic) AVSpeechSynthesizer *speaker;
 @property(nonatomic) MaliPocketVoice *pocket;
+@property(nonatomic) NSMutableArray<NSString *> *replies;
+@property(nonatomic) AVSpeechUtterance *currentUtterance;
 @property(nonatomic) QSWakeGate *gate;
 @property(nonatomic) NSTimer *silenceTimer;
 @property(nonatomic) NSTimer *sessionTimer;
@@ -82,7 +84,7 @@
     }
 }
 - (void)start {
-    if (!self.wanted || self.busy || self.speaker.isSpeaking || self.pocket.active) return;
+    if (!self.wanted || self.busy || self.currentUtterance || self.pocket.active || self.replies.count) return;
     if ([SFSpeechRecognizer authorizationStatus] != SFSpeechRecognizerAuthorizationStatusAuthorized || [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusAuthorized) {
         [self fail:@"Microphone and Speech permissions required. Enable listening to retry."]; return;
     }
@@ -198,33 +200,88 @@
     for (AVSpeechSynthesisVoice *voice in voices) if ([voice.identifier isEqualToString:chosen]) return voice;
     return nil;
 }
-- (void)selectVoice:(NSString *)mode message:(NSString *)message {
-    BOOL interrupted = self.pocket.active;
+- (NSInteger)speechScope {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults objectForKey:@"MaliSpeechScope"]) return [defaults integerForKey:@"MaliSpeechScope"];
+    NSString *legacy = [defaults stringForKey:@"QSVoice"];
+    return legacy && ![legacy isEqualToString:@"off"] ? 1 : 0;
+}
+- (NSString *)voiceMode {
+    NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:@"QSVoice"];
+    return !mode || [mode isEqualToString:@"off"] ? @"system" : mode;
+}
+- (void)stopSpeech {
+    [self.replies removeAllObjects];
+    self.currentUtterance = nil;
     [self.pocket stop];
     [self.speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
-    [NSUserDefaults.standardUserDefaults setObject:mode forKey:@"QSVoice"];
-    [self setMessage:message];
-    if (interrupted) [self resumeAfterSpeech];
+    [self resumeAfterSpeech];
 }
-- (void)voiceOff:(id)sender { [self selectVoice:@"off" message:@"Spoken replies off"]; }
-- (void)systemVoice:(id)sender { [self selectVoice:@"system" message:@"Spoken replies: system voice"]; }
-- (void)speakWithPocket:(NSString *)text {
+- (void)setSpeechScope:(NSInteger)scope {
+    if (scope < 0 || scope > 2) return;
+    if (scope < self.speechScope) [self stopSpeech];
+    [NSUserDefaults.standardUserDefaults setInteger:scope forKey:@"MaliSpeechScope"];
+    [self setMessage:@[@"Spoken replies off", @"Reading replies to voice commands", @"Reading all new replies"][scope]];
+}
+- (void)scopeItem:(NSMenuItem *)item { [self setSpeechScope:item.tag]; }
+- (void)selectVoice:(NSString *)mode message:(NSString *)message {
+    [self stopSpeech];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (![defaults objectForKey:@"MaliSpeechScope"]) [defaults setInteger:1 forKey:@"MaliSpeechScope"];
+    [defaults setObject:mode forKey:@"QSVoice"];
+    [self setMessage:message];
+}
+- (void)systemVoice:(id)sender { [self selectVoice:@"system" message:@"System voice selected"]; }
+- (void)playNext {
+    if (self.currentUtterance || self.pocket.active || !self.replies.count) return;
+    NSString *text = self.replies.firstObject;
+    [self.replies removeObjectAtIndex:0];
     [self stopCapture];
-    [self setMessage:@"Speaking with local Pocket TTS…"];
-    [self.pocket speak:text completion:^(NSString *error) {
-        if (error) {
-            [self start];
-            [self setMessage:error];
-        } else if (self.wanted) {
-            [self resumeAfterSpeech];
-        } else {
-            [self setMessage:@"Pocket TTS ready · listening paused"];
+    if ([self.voiceMode isEqualToString:@"pocket"]) {
+        [self setMessage:@"Speaking with local Pocket TTS…"];
+        [self.pocket speak:text completion:^(NSString *error) { [self speechEnded:error]; }];
+        return;
+    }
+    AVSpeechSynthesisVoice *voice = [self.voiceMode isEqualToString:@"personal"] ? self.personalVoice : [AVSpeechSynthesisVoice voiceWithLanguage:@"en-US"];
+    if (!voice) { [self speechEnded:@"Selected voice unavailable. Check voice options."]; return; }
+    self.currentUtterance = [AVSpeechUtterance speechUtteranceWithString:text];
+    self.currentUtterance.voice = voice;
+    [self setMessage:@"Speaking reply…"];
+    [self.speaker speakUtterance:self.currentUtterance];
+}
+- (void)speechEnded:(NSString *)error {
+    if (error) {
+        [self.replies removeAllObjects];
+        [self setMessage:error];
+    } else if (self.replies.count) {
+        [self playNext]; return;
+    } else if (!self.wanted) [self setMessage:@"Ready · listening paused"];
+    [self resumeAfterSpeech];
+}
+- (void)enqueue:(NSString *)text {
+    if (!text.length) return;
+    if ([self.voiceMode isEqualToString:@"pocket"]) {
+        // Request short WAVs so long answers can start playing before the whole reply is synthesized.
+        NSUInteger start = 0;
+        const NSUInteger limit = 600;
+        while (text.length - start > limit) {
+            NSUInteger cut = [text rangeOfComposedCharacterSequenceAtIndex:start + limit].location;
+            if (cut == start) cut = NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:start]);
+            NSRange gap = [text rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet
+                                                options:NSBackwardsSearch range:NSMakeRange(start, cut - start)];
+            if (gap.location != NSNotFound && NSMaxRange(gap) - start > limit / 2) cut = NSMaxRange(gap);
+            [self.replies addObject:[text substringWithRange:NSMakeRange(start, cut - start)]];
+            start = cut;
         }
-    }];
+        if (start < text.length) [self.replies addObject:[text substringFromIndex:start]];
+    } else {
+        [self.replies addObject:text];
+    }
+    [self playNext];
 }
 - (void)pocketVoice:(id)sender {
-    [self selectVoice:@"pocket" message:@"Spoken replies: local Pocket TTS"];
-    if (!self.busy) [self speakWithPocket:@"Hi, I'm Mali."];
+    [self selectVoice:@"pocket" message:@"Local Pocket TTS selected"];
+    if (self.speechScope && !self.busy) [self enqueue:@"Hi, I'm Mali."];
 }
 - (void)personal:(id)sender {
     if (@available(macOS 14.0, *)) {
@@ -260,9 +317,9 @@
 }
 - (void)personalSettings:(id)sender { [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.universalaccess"]]; }
 - (void)menuWillOpen:(NSMenu *)menu {
-    NSString *mode = [NSUserDefaults.standardUserDefaults stringForKey:@"QSVoice"] ?: @"off";
+    NSString *mode = self.voiceMode;
     for (NSMenuItem *item in menu.itemArray) {
-        if (item.action == @selector(voiceOff:)) item.state = [mode isEqualToString:@"off"] ? NSControlStateValueOn : NSControlStateValueOff;
+        if (item.action == @selector(scopeItem:)) item.state = self.speechScope == item.tag ? NSControlStateValueOn : NSControlStateValueOff;
         if (item.action == @selector(systemVoice:)) item.state = [mode isEqualToString:@"system"] ? NSControlStateValueOn : NSControlStateValueOff;
         if (item.action == @selector(personal:)) item.state = [mode isEqualToString:@"personal"] ? NSControlStateValueOn : NSControlStateValueOff;
         if (item.action == @selector(pocketVoice:)) item.state = [mode isEqualToString:@"pocket"] ? NSControlStateValueOn : NSControlStateValueOff;
@@ -285,32 +342,23 @@
         } else if (service.status == SMAppServiceStatusRequiresApproval) { [SMAppService openSystemSettingsLoginItems]; }
     }
 }
-- (void)quitApp:(id)sender { [self show:nil]; self.wanted = NO; [self stopCapture]; [self.pocket stop]; [self.speaker stopSpeakingAtBoundary:AVSpeechBoundaryImmediate]; if (self.quit) self.quit(); }
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance { [self resumeAfterSpeech]; }
-- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didCancelSpeechUtterance:(AVSpeechUtterance *)utterance { [self resumeAfterSpeech]; }
+- (void)quitApp:(id)sender { [self show:nil]; self.wanted = NO; [self stopCapture]; [self stopSpeech]; if (self.quit) self.quit(); }
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didFinishSpeechUtterance:(AVSpeechUtterance *)utterance { [self finishedUtterance:utterance]; }
+- (void)speechSynthesizer:(AVSpeechSynthesizer *)synthesizer didCancelSpeechUtterance:(AVSpeechUtterance *)utterance { [self finishedUtterance:utterance]; }
+- (void)finishedUtterance:(AVSpeechUtterance *)utterance {
+    if (utterance != self.currentUtterance) return;
+    self.currentUtterance = nil;
+    [self speechEnded:nil];
+}
 - (void)resumeAfterSpeech {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (!self.engine.isRunning) [self start]; });
 }
 - (void)reply:(NSString *)text success:(BOOL)success {
     self.busy = NO;
-    NSString *mode = [[NSUserDefaults standardUserDefaults] stringForKey:@"QSVoice"];
-    if (success && text.length && [mode isEqualToString:@"pocket"]) {
-        [self speakWithPocket:text];
-        return;
-    }
-    AVSpeechSynthesisVoice *voice = [mode isEqualToString:@"personal"] ? [self personalVoice] : [AVSpeechSynthesisVoice voiceWithLanguage:@"en-US"];
-    if (success && ![mode isEqualToString:@"off"] && mode && voice && text.length) {
-        [self stopCapture];
-        AVSpeechUtterance *utterance = [AVSpeechUtterance speechUtteranceWithString:text];
-        utterance.voice = voice;
-        [self setMessage:@"Speaking reply…"];
-        [self.speaker speakUtterance:utterance];
-    } else {
-        if (self.wanted) [self start];
-        if (!success) [self setMessage:[@"Command failed: " stringByAppendingString:text]];
-        else if ([mode isEqualToString:@"personal"] && !voice) [self setMessage:@"Personal Voice unavailable. Check voice options."];
-        else if (!self.wanted) [self setMessage:@"Ready · listening paused"];
-    }
+    if (success && self.speechScope && text.length) { [self enqueue:text]; return; }
+    if (self.wanted) [self start];
+    if (!success) [self setMessage:[@"Command failed: " stringByAppendingString:text]];
+    else if (!self.wanted) [self setMessage:@"Ready · listening paused"];
 }
 @end
 
@@ -324,6 +372,7 @@ void qs_install(void (*command)(const char *), void (*quit)(void)) {
     native = [QSNative new]; native.command = command; native.quit = quit;
     native.gate = [QSWakeGate new]; native.speaker = [AVSpeechSynthesizer new]; native.speaker.delegate = native;
     native.pocket = [MaliPocketVoice new];
+    native.replies = [NSMutableArray new];
     native.item = [NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Mali"];
     menu.delegate = native;
@@ -332,7 +381,13 @@ void qs_install(void (*command)(const char *), void (*quit)(void)) {
     QSMenu(menu, @"Open Mali", @selector(show:));
     native.listenItem = QSMenu(menu, @"Listen for “Daddy’s home”", @selector(toggleListening:));
     [menu addItem:NSMenuItem.separatorItem];
-    QSMenu(menu, @"Spoken replies off", @selector(voiceOff:));
+    NSMenu *scope = [[NSMenu alloc] initWithTitle:@"Read replies"];
+    scope.delegate = native;
+    QSMenu(menu, @"Read replies", nil).submenu = scope;
+    for (NSString *label in @[@"Off", @"Voice commands", @"All replies"]) {
+        NSInteger tag = scope.numberOfItems;
+        QSMenu(scope, label, @selector(scopeItem:)).tag = tag;
+    }
     QSMenu(menu, @"Use system voice", @selector(systemVoice:));
     QSMenu(menu, @"Use my Personal Voice…", @selector(personal:));
     QSMenu(menu, @"Use local Pocket TTS", @selector(pocketVoice:));
@@ -354,3 +409,10 @@ void qs_reply(const char *text, bool success) {
 }
 const char *qs_voice_status(void) { return native.status.UTF8String ?: "Voice unavailable"; }
 void qs_voice_options(void) { [native.item.button performClick:nil]; }
+
+NSInteger qs_speech_scope(void) { return native.speechScope; }
+void qs_set_speech_scope(NSInteger scope) { [native setSpeechScope:scope]; }
+void qs_other_reply(const char *text) {
+    NSString *copy = text ? [[NSString alloc] initWithUTF8String:text] : nil;
+    dispatch_async(dispatch_get_main_queue(), ^{ if (native.speechScope == 2) [native enqueue:copy]; });
+}

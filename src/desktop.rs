@@ -262,8 +262,10 @@ impl Desktop {
 
     fn conversation(&mut self, ctx: &egui::Context, agent: &Agent, teammate: Option<&Agent>) {
         let connection = self.hub.connection();
-        let model = if connection.backend == crate::providers::Backend::Local {
+        let model: &str = if connection.backend == crate::providers::Backend::Local {
             &agent.model
+        } else if connection.backend.is_native() {
+            connection.backend.label()
         } else {
             &connection.model
         };
@@ -587,6 +589,22 @@ impl eframe::App for Desktop {
             });
         }
         self.dialogs(ctx);
+        if let Some((id, title)) = self.hub.pending_permission() {
+            egui::Window::new("Provider permission")
+                .id(egui::Id::new(("permission", id)))
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label(title);
+                    ui.horizontal(|ui| {
+                        if ui.button("Deny").clicked() {
+                            self.hub.answer_permission(id, false);
+                        }
+                        if ui.button("Allow once").clicked() {
+                            self.hub.answer_permission(id, true);
+                        }
+                    });
+                });
+        }
         if let Some(view) = &self.computer
             && self.selected != Some(view.agent_id)
         {

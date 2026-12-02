@@ -19,7 +19,7 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
     let dir = hub.files(agent.id)?;
     let peers: Vec<_> = hub
         .snapshot()
-        .into_iter()
+        .iter()
         .filter(|a| a.id != agent.id)
         .map(|a| json!({"name":a.name, "role":a.role, "available":!a.busy}))
         .collect();
@@ -86,9 +86,31 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
         messages.push(json!({"role":role, "content":entry.text}));
     }
 
-    let session = crate::providers::Session::new(hub.connection(), &agent.model, hub.port)?;
-    let mut consulted = false;
-    let mut budget = 12;
+    let mut task = TaskTools {
+        hub,
+        agent,
+        computer,
+        can_consult,
+        consulted: false,
+        remaining: 12,
+    };
+    let connection = hub.connection();
+    if connection.backend.is_native() {
+        let prompt = format!(
+            "Use the Mali MCP tools for work files, desktop actions and teammate handoffs. Complete the most recent user request in this conversation.\n{}",
+            json!(messages)
+        );
+        return crate::task_mcp::with_server(
+            &tools,
+            |name, args, frame| task.call(name, args, frame),
+            |cwd, server| {
+                crate::native_agent::run(connection.backend, cwd, &prompt, server, |action| {
+                    hub.request_permission(agent, action)
+                })
+            },
+        );
+    }
+    let session = crate::providers::Session::new(connection, &agent.model, hub.port)?;
     for _ in 0..9 {
         let message = session.turn(&messages, &tools)?;
         let calls: Vec<Call> = match message.get("tool_calls") {
@@ -106,97 +128,8 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
         messages.push(message);
         let mut frame = None;
         for call in calls {
-            if budget == 0 {
-                return Err(
-                    "The task reached its 12-tool limit. Check the activity and work files.".into(),
-                );
-            }
-            budget -= 1;
             let name = &call.function.name;
-            let args = &call.function.arguments;
-            let mut run_tool = || -> Result<(String, String), String> {
-                match name.as_str() {
-                    "list_files" => {
-                        let files = hub.files(agent.id)?;
-                        Ok((
-                            format!("Listed {} work files", files.len()),
-                            json!(files).to_string(),
-                        ))
-                    }
-                    "read_file" => {
-                        let filename = field(args, "filename")?;
-                        Ok((
-                            format!("Read {filename}"),
-                            hub.read_file(agent.id, filename)?,
-                        ))
-                    }
-                    "create_file" => {
-                        let filename = field(args, "filename")?;
-                        hub.create_file(agent.id, filename, field(args, "content")?)?;
-                        let message = format!("Created {filename}");
-                        Ok((message.clone(), message))
-                    }
-                    "desktop_title" => {
-                        let title = computer.agent_action(|guest| guest.title())?;
-                        Ok(("Checked the active desktop window".into(), title))
-                    }
-                    "desktop_look" => {
-                        let bytes = computer.agent_action(|guest| guest.screen())?;
-                        frame = Some(STANDARD.encode(bytes));
-                        Ok((
-                            "Viewed the desktop screen".into(),
-                            "Screen captured. The latest frame is attached if no subsequent action changes it.".into(),
-                        ))
-                    }
-                    "desktop_open" => {
-                        let app = field(args, "app")?;
-                        computer.agent_action(|guest| guest.open(app))?;
-                        frame = None;
-                        Ok((
-                            format!("Launched desktop {app}"),
-                            "Launch requested. Check the active window.".into(),
-                        ))
-                    }
-                    "desktop_click" | "desktop_type" | "desktop_key" => {
-                        let (input, activity) = match name.as_str() {
-                            "desktop_click" => (
-                                Input::Click {
-                                    x: coordinate(args, "x")?,
-                                    y: coordinate(args, "y")?,
-                                },
-                                "Clicked the desktop",
-                            ),
-                            "desktop_type" => (
-                                Input::Text(field(args, "text")?.into()),
-                                "Typed in the desktop",
-                            ),
-                            _ => (
-                                Input::Key(field(args, "key")?.into()),
-                                "Pressed a desktop key",
-                            ),
-                        };
-                        computer.agent_action(|guest| guest.input(input))?;
-                        frame = None;
-                        Ok((activity.into(), activity.into()))
-                    }
-                    "ask_teammate" if can_consult && !consulted => {
-                        let peer = field(args, "name")?;
-                        let task = field(args, "task")?;
-                        hub.activity(agent.id, format!("Asked {peer}: {task}"))?;
-                        let answer = hub.consult(agent, peer, task)?;
-                        Ok((format!("{peer} replied: {answer}"), answer))
-                    }
-                    _ => Err(format!("Tool {name} is unavailable for this step.")),
-                }
-            };
-            let (activity, result) = match run_tool() {
-                Ok(success) => success,
-                Err(error) => (format!("{name} failed: {error}"), format!("Error: {error}")),
-            };
-            if name == "ask_teammate" {
-                consulted = true;
-            }
-            hub.activity(agent.id, activity)?;
+            let (result, _) = task.call(name, &call.function.arguments, &mut frame)?;
             let mut result = json!({"role":"tool","tool_name":name,"content":result});
             if let Some(id) = call.id {
                 result["call_id"] = json!(id);
@@ -213,6 +146,118 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
         }
     }
     Err("The task reached its nine-step limit. Check the activity and work files before continuing.".into())
+}
+
+struct TaskTools<'a> {
+    hub: &'a Hub,
+    agent: &'a Agent,
+    computer: crate::computer::Computer,
+    can_consult: bool,
+    consulted: bool,
+    remaining: u8,
+}
+
+impl TaskTools<'_> {
+    fn call(
+        &mut self,
+        name: &str,
+        args: &Value,
+        frame: &mut Option<String>,
+    ) -> Result<(String, bool), String> {
+        if self.remaining == 0 {
+            return Err(
+                "The task reached its 12-tool limit. Check the activity and work files.".into(),
+            );
+        }
+        self.remaining -= 1;
+
+        let mut run_tool = || -> Result<(String, String), String> {
+            match name {
+                "list_files" => {
+                    let files = self.hub.files(self.agent.id)?;
+                    Ok((
+                        format!("Listed {} work files", files.len()),
+                        json!(files).to_string(),
+                    ))
+                }
+                "read_file" => {
+                    let filename = field(args, "filename")?;
+                    Ok((
+                        format!("Read {filename}"),
+                        self.hub.read_file(self.agent.id, filename)?,
+                    ))
+                }
+                "create_file" => {
+                    let filename = field(args, "filename")?;
+                    self.hub
+                        .create_file(self.agent.id, filename, field(args, "content")?)?;
+                    let message = format!("Created {filename}");
+                    Ok((message.clone(), message))
+                }
+                "desktop_title" => {
+                    let title = self.computer.agent_action(|guest| guest.title())?;
+                    Ok(("Checked the active desktop window".into(), title))
+                }
+                "desktop_look" => {
+                    let bytes = self.computer.agent_action(|guest| guest.screen())?;
+                    *frame = Some(STANDARD.encode(bytes));
+                    Ok((
+                            "Viewed the desktop screen".into(),
+                            "Screen captured. The latest frame is attached if no subsequent action changes it.".into(),
+                        ))
+                }
+                "desktop_open" => {
+                    let app = field(args, "app")?;
+                    self.computer.agent_action(|guest| guest.open(app))?;
+                    *frame = None;
+                    Ok((
+                        format!("Launched desktop {app}"),
+                        "Launch requested. Check the active window.".into(),
+                    ))
+                }
+                "desktop_click" | "desktop_type" | "desktop_key" => {
+                    let (input, activity) = match name {
+                        "desktop_click" => (
+                            Input::Click {
+                                x: coordinate(args, "x")?,
+                                y: coordinate(args, "y")?,
+                            },
+                            "Clicked the desktop",
+                        ),
+                        "desktop_type" => (
+                            Input::Text(field(args, "text")?.into()),
+                            "Typed in the desktop",
+                        ),
+                        _ => (
+                            Input::Key(field(args, "key")?.into()),
+                            "Pressed a desktop key",
+                        ),
+                    };
+                    self.computer.agent_action(|guest| guest.input(input))?;
+                    *frame = None;
+                    Ok((activity.into(), activity.into()))
+                }
+                "ask_teammate" if self.can_consult && !self.consulted => {
+                    let peer = field(args, "name")?;
+                    let task = field(args, "task")?;
+                    self.hub
+                        .activity(self.agent.id, format!("Asked {peer}: {task}"))?;
+                    let answer = self.hub.consult(self.agent, peer, task)?;
+                    Ok((format!("{peer} replied: {answer}"), answer))
+                }
+                _ => Err(format!("Tool {name} is unavailable for this step.")),
+            }
+        };
+        let outcome = run_tool();
+        let failed = outcome.is_err();
+        let (activity, result) = outcome
+            .unwrap_or_else(|error| (format!("{name} failed: {error}"), format!("Error: {error}")));
+        if name == "ask_teammate" {
+            self.consulted = true;
+        }
+        self.hub.activity(self.agent.id, activity)?;
+        Ok((result, failed))
+    }
 }
 
 fn desktop_tools() -> Vec<Value> {
@@ -297,7 +342,7 @@ mod tests {
         hub.send(1, "Delegate this task to Finch: 'Use create_file to create kickoff.md containing the line Confirm the project owner.' After Finch replies, tell me where to find the file.").unwrap();
         hub.wait_for_tasks();
         let agents = hub.snapshot();
-        for agent in &agents {
+        for agent in agents.iter() {
             let last = agent
                 .entries
                 .last()

@@ -11,6 +11,10 @@ pub enum Backend {
     OllamaAccount,
     OllamaKey,
     Xai,
+    ChatGpt,
+    Claude,
+    Grok,
+    Google,
 }
 
 impl Backend {
@@ -19,8 +23,16 @@ impl Backend {
             Self::Local => "Ollama on this device",
             Self::OllamaAccount => "Ollama account",
             Self::OllamaKey => "Ollama Cloud API",
-            Self::Xai => "Grok (xAI API)",
+            Self::Xai => "xAI API key",
+            Self::ChatGpt => "ChatGPT",
+            Self::Claude => "Claude Code",
+            Self::Grok => "Grok",
+            Self::Google => "Google Antigravity",
         }
+    }
+
+    pub fn is_native(self) -> bool {
+        matches!(self, Self::Claude | Self::Grok | Self::Google)
     }
 
     pub fn key_name(self) -> Option<&'static str> {
@@ -33,7 +45,7 @@ impl Backend {
 
     pub fn default_model(self) -> &'static str {
         match self {
-            Self::Local => "",
+            Self::Local | Self::ChatGpt | Self::Claude | Self::Grok | Self::Google => "",
             Self::OllamaAccount => "gemma4:cloud",
             Self::OllamaKey => "gemma4:31b",
             Self::Xai => "grok-4.7",
@@ -45,11 +57,21 @@ impl Backend {
 pub struct Connection {
     pub backend: Backend,
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account: String,
 }
 
 impl Connection {
     pub fn validate(&self) -> Result<(), String> {
-        if self.backend != Backend::Local
+        if self.backend == Backend::ChatGpt
+            && (self.account.is_empty()
+                || self.account.len() > 512
+                || self.account.contains(char::is_whitespace))
+        {
+            return Err("Choose a ChatGPT account in Settings.".into());
+        }
+        if !self.backend.is_native()
+            && self.backend != Backend::Local
             && (self.model.is_empty()
                 || self.model.len() > 200
                 || self.model.contains(char::is_whitespace))
@@ -64,6 +86,7 @@ pub struct Session {
     client: ureq::Agent,
     backend: Backend,
     key: Option<String>,
+    account: String,
     endpoint: String,
     model: String,
 }
@@ -76,6 +99,10 @@ impl Session {
             Backend::Local | Backend::OllamaAccount => format!("http://127.0.0.1:{port}/api/chat"),
             Backend::OllamaKey => "https://ollama.com/api/chat".into(),
             Backend::Xai => "https://api.x.ai/v1/responses".into(),
+            Backend::ChatGpt => String::new(),
+            Backend::Claude | Backend::Grok | Backend::Google => {
+                return Err("This connection requires its provider’s agent client.".into());
+            }
         };
         let model = if backend == Backend::Local {
             local_model.into()
@@ -95,12 +122,16 @@ impl Session {
             client,
             backend,
             key,
+            account: connection.account,
             endpoint,
             model,
         })
     }
 
     pub fn turn(&self, messages: &[Value], tools: &[Value]) -> Result<Value, String> {
+        if self.backend == Backend::ChatGpt {
+            return crate::chatgpt::turn(&self.account, &self.model, messages, tools);
+        }
         let payload = if self.backend == Backend::Xai {
             xai_request(&self.model, messages, tools)
         } else {

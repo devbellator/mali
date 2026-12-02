@@ -1,3 +1,4 @@
+mod chatgpt;
 use crate::{
     keys,
     providers::{Backend, Connection},
@@ -8,6 +9,7 @@ use eframe::egui;
 pub struct Settings {
     draft: Connection,
     key: String,
+    chat: chatgpt::ChatSettings,
     message: String,
 }
 
@@ -16,6 +18,7 @@ impl Settings {
         Self {
             draft: connection,
             key: String::new(),
+            chat: Default::default(),
             message: String::new(),
         }
     }
@@ -43,6 +46,14 @@ impl Settings {
             .selected_text(previous.label())
             .show_ui(ui, |ui| {
                 for backend in [
+                    #[cfg(target_os = "macos")]
+                    Backend::ChatGpt,
+                    #[cfg(unix)]
+                    Backend::Claude,
+                    #[cfg(unix)]
+                    Backend::Grok,
+                    #[cfg(unix)]
+                    Backend::Google,
                     Backend::Local,
                     Backend::OllamaAccount,
                     Backend::OllamaKey,
@@ -53,11 +64,53 @@ impl Settings {
             });
         let backend = self.draft.backend;
         if previous != backend {
-            self.draft.model = backend.default_model().into();
+            let saved = hub.connection();
+            self.draft = if saved.backend == backend {
+                saved
+            } else {
+                Connection {
+                    backend,
+                    model: backend.default_model().into(),
+                    account: String::new(),
+                }
+            };
+            self.chat = Default::default();
             self.key.clear();
             self.message.clear();
         }
         match backend {
+            Backend::ChatGpt => self.chat.show(ui, &mut self.draft),
+            Backend::Claude | Backend::Grok | Backend::Google => {
+                let (client, url) = match backend {
+                    Backend::Claude => ("Claude Code", "https://code.claude.com/docs/en/setup"),
+                    Backend::Grok => ("Grok CLI", "https://docs.grok.com/build/cli"),
+                    _ => (
+                        "Google Antigravity CLI",
+                        "https://antigravity.google/docs/cli",
+                    ),
+                };
+                ui.label(format!("Mali runs tasks through {client} on this computer. The client manages your sign-in, model, and plan limits."));
+                ui.hyperlink_to(format!("Install {client}"), url);
+                #[cfg(target_os = "macos")]
+                if ui.button(format!("Sign in with {client}")).clicked() {
+                    self.message = match crate::native_agent::sign_in(backend) {
+                        Ok(()) => {
+                            "Finish signing in in Terminal, then save this connection.".into()
+                        }
+                        Err(error) => error,
+                    };
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let command = match backend {
+                        Backend::Claude => "claude auth login",
+                        Backend::Grok => "grok login",
+                        _ => "agy acp --login",
+                    };
+                    ui.label("Sign in from a terminal, then save this connection.");
+                    ui.code(command);
+                }
+            }
             Backend::Local => {
                 ui.label("Start Ollama and choose a downloaded model in each teammate’s profile.");
                 ui.hyperlink_to("Download Ollama", "https://ollama.com/download");
@@ -113,9 +166,14 @@ impl Settings {
                 ));
             }
         }
-        if backend != Backend::Local {
+        if matches!(
+            backend,
+            Backend::OllamaAccount | Backend::OllamaKey | Backend::Xai
+        ) {
             ui.label("Team model");
             ui.add(egui::TextEdit::singleline(&mut self.draft.model).desired_width(f32::INFINITY));
+        }
+        if backend != Backend::Local {
             ui.weak("New tasks send the teammate’s instructions, recent chat, and tool results to the selected provider.");
         }
         if !self.message.is_empty() {
@@ -131,8 +189,20 @@ impl Settings {
         {
             ui.separator();
             ui.label(egui::RichText::new("Voice").strong());
+            ui.label("Read replies aloud");
+            let previous = crate::mac::speech_scope();
+            let mut scope = previous;
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in [(0, "Off"), (1, "Voice commands"), (2, "All replies")] {
+                    ui.radio_value(&mut scope, value, label);
+                }
+            });
+            if scope != previous {
+                crate::mac::set_speech_scope(scope);
+            }
+            ui.weak("All replies includes new typed, spoken, and delegated answers.");
             ui.label(crate::mac::status());
-            if ui.button("Menu bar voice controls…").clicked() {
+            if ui.button("Choose voice or wake phrase…").clicked() {
                 crate::mac::options();
             }
         }
@@ -143,6 +213,12 @@ impl Settings {
         let mut connection = self.draft.clone();
         connection.model = connection.model.trim().into();
         let backend = connection.backend;
+        if backend == Backend::ChatGpt && !self.chat.ready(&connection) {
+            return Err("Connect a ChatGPT account and choose an available model.".into());
+        }
+        if backend.is_native() {
+            crate::native_agent::program(backend)?;
+        }
         hub.save_connection(connection, || {
             if let Some(_account) = backend.key_name() {
                 #[cfg(target_os = "macos")]

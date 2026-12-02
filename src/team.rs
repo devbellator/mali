@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use tempfile::NamedTempFile;
 
 const FILE_LIMIT: usize = 64 * 1024;
@@ -57,10 +58,18 @@ impl Agent {
 struct Workspace {
     root: PathBuf,
     connection: Mutex<Connection>,
-    agents: Mutex<Vec<Agent>>,
+    agents: Mutex<Arc<Vec<Agent>>>,
     computers: Mutex<HashMap<u64, Computer>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    permissions: Mutex<Vec<Permission>>,
+    next_permission: AtomicU64,
     _lock: File,
+}
+
+struct Permission {
+    id: u64,
+    title: String,
+    reply: mpsc::Sender<bool>,
 }
 
 #[derive(Clone)]
@@ -131,21 +140,63 @@ impl Hub {
             shared: Arc::new(Workspace {
                 root,
                 connection: Mutex::new(connection),
-                agents: Mutex::new(agents),
+                agents: Mutex::new(Arc::new(agents)),
                 workers: Mutex::new(Vec::new()),
+                permissions: Mutex::new(Vec::new()),
+                next_permission: AtomicU64::new(1),
                 computers: Mutex::new(HashMap::new()),
                 _lock: lock,
             }),
             default_model,
             port,
         };
-        for agent in hub.snapshot() {
+        for agent in hub.snapshot().iter() {
             hub.ensure_folder(agent.id)?;
         }
         if changed {
             hub.change(|_| Ok(()))?;
         }
         Ok(hub)
+    }
+
+    pub(crate) fn request_permission(&self, agent: &Agent, action: &str) -> bool {
+        let id = self.shared.next_permission.fetch_add(1, Ordering::Relaxed);
+        let (reply, response) = mpsc::channel();
+        let title = format!(
+            "{} requests permission to perform this action:\n{}",
+            agent.name,
+            action.chars().take(2000).collect::<String>()
+        );
+        self.shared
+            .permissions
+            .lock()
+            .unwrap()
+            .push(Permission { id, title, reply });
+        let allowed = response
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or(false);
+        self.shared
+            .permissions
+            .lock()
+            .unwrap()
+            .retain(|p| p.id != id);
+        allowed
+    }
+
+    pub fn pending_permission(&self) -> Option<(u64, String)> {
+        self.shared
+            .permissions
+            .lock()
+            .unwrap()
+            .first()
+            .map(|p| (p.id, p.title.clone()))
+    }
+
+    pub fn answer_permission(&self, id: u64, allow: bool) {
+        let mut pending = self.shared.permissions.lock().unwrap();
+        if let Some(i) = pending.iter().position(|p| p.id == id) {
+            let _ = pending.remove(i).reply.send(allow);
+        }
     }
 
     pub fn connection(&self) -> Connection {
@@ -173,20 +224,20 @@ impl Hub {
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Vec<Agent> {
+    pub fn snapshot(&self) -> Arc<Vec<Agent>> {
         self.shared.agents.lock().unwrap().clone()
     }
 
     fn change<T>(&self, update: impl FnOnce(&mut Vec<Agent>) -> Result<T>) -> Result<T> {
         let mut stored = self.shared.agents.lock().unwrap();
-        let mut next = stored.clone();
+        let mut next = stored.as_ref().clone();
         let result = update(&mut next)?;
         let mut file = NamedTempFile::new_in(&self.shared.root).map_err(err)?;
         serde_json::to_writer(&mut file, &next).map_err(err)?;
         file.as_file().sync_all().map_err(err)?;
         file.persist(self.shared.root.join("team.json"))
             .map_err(err)?;
-        *stored = next;
+        *stored = Arc::new(next);
         Ok(result)
     }
 
@@ -239,7 +290,11 @@ impl Hub {
     }
 
     pub fn send(&self, id: u64, task: &str) -> Result<()> {
-        self.send_then(id, task, |_| {})
+        self.send_then(id, task, |reply| {
+            if let Ok(text) = reply {
+                Self::speak_other_reply(&text);
+            }
+        })
     }
 
     pub fn send_then(
@@ -278,16 +333,23 @@ impl Hub {
     }
 
     pub(crate) fn consult(&self, from: &Agent, name: &str, task: &str) -> Result<String> {
-        let peer = self
-            .snapshot()
-            .into_iter()
+        let peers = self.snapshot();
+        let peer = peers
+            .iter()
             .find(|a| a.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| format!("Unknown teammate {name}"))?;
         if peer.id == from.id {
             return Err("Choose a different teammate.".into());
         }
         let peer = self.begin(peer.id, task, Some(&from.name))?;
-        self.execute(peer, false)
+        let reply = self.execute(peer, false)?;
+        Self::speak_other_reply(&reply);
+        Ok(reply)
+    }
+
+    fn speak_other_reply(_text: &str) {
+        #[cfg(target_os = "macos")]
+        crate::mac::other_reply(_text);
     }
 
     fn execute(&self, agent: Agent, can_consult: bool) -> Result<String> {
@@ -308,7 +370,7 @@ impl Hub {
         });
         if let Err(e) = &saved {
             let mut agents = self.shared.agents.lock().unwrap();
-            if let Ok(a) = find_mut(&mut agents, id) {
+            if let Ok(a) = find_mut(Arc::make_mut(&mut agents).as_mut_slice(), id) {
                 a.busy = false;
                 a.record(
                     EntryKind::Error,

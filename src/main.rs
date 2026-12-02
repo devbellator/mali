@@ -1,12 +1,15 @@
+mod chatgpt;
 mod computer;
 mod computer_view;
 mod desktop;
 mod keys;
 #[cfg(target_os = "macos")]
 mod mac;
+mod native_agent;
 mod providers;
 mod runtime;
 mod settings;
+mod task_mcp;
 mod team;
 
 use std::io;
@@ -36,6 +39,12 @@ fn existing_workspace(current: PathBuf, legacy: PathBuf) -> io::Result<PathBuf> 
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--mali-mcp")) {
+        let socket = args.next().ok_or("Missing task socket.")?;
+        task_mcp::stdio(std::path::Path::new(&socket))?;
+        return Ok(());
+    }
     let root = workspace_directory()?;
     let model = std::env::var("MALI_MODEL")
         .or_else(|_| std::env::var("QUIPSHELL_MODEL"))

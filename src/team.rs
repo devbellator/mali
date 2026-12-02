@@ -1,5 +1,5 @@
 use crate::computer::Computer;
-use crate::providers::Connection;
+use crate::providers::{Backend, Connection, validate_model};
 use crate::runtime;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -32,21 +32,40 @@ pub struct Agent {
     pub name: String,
     pub role: String,
     pub model: String,
+    #[serde(default)]
+    connection: Option<Connection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    model_overrides: Vec<Connection>,
     pub busy: bool,
     pub entries: Vec<Entry>,
 }
 
 impl Agent {
-    fn new(id: u64, name: &str, role: &str, model: &str) -> Self {
+    fn new(id: u64, name: &str, role: &str, model: &str, connection: Connection) -> Self {
         Self {
             id,
             name: name.into(),
             role: role.into(),
             model: model.into(),
+            connection: Some(connection),
+            model_overrides: Vec::new(),
             busy: false,
             entries: vec![],
         }
     }
+
+    pub fn model_for<'a>(&'a self, connection: &'a Connection) -> &'a str {
+        if connection.backend == Backend::Local {
+            return &self.model;
+        }
+        self.model_overrides
+            .iter()
+            .find(|entry| entry.same_provider(connection))
+            .unwrap_or(connection)
+            .model
+            .as_str()
+    }
+
     fn record(&mut self, kind: EntryKind, text: impl Into<String>) {
         self.entries.push(Entry {
             kind,
@@ -55,9 +74,27 @@ impl Agent {
     }
 }
 
+#[derive(Default, Serialize, Deserialize)]
+struct Connections {
+    #[serde(flatten)]
+    current: Connection,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    others: Vec<Connection>,
+}
+
+impl Connections {
+    fn all(&self) -> impl Iterator<Item = &Connection> {
+        std::iter::once(&self.current).chain(&self.others)
+    }
+
+    fn find(&self, selected: &Connection) -> Option<&Connection> {
+        self.all().find(|saved| saved.same_provider(selected))
+    }
+}
+
 struct Workspace {
     root: PathBuf,
-    connection: Mutex<Connection>,
+    connection: Mutex<Connections>,
     agents: Mutex<Arc<Vec<Agent>>>,
     computers: Mutex<HashMap<u64, Computer>>,
     workers: Mutex<Vec<std::thread::JoinHandle<()>>>,
@@ -114,13 +151,23 @@ impl Hub {
                 changed = true;
             }
         }
-        let connection: Connection = match File::open(root.join("connection.json")) {
+        let connection: Connections = match File::open(root.join("connection.json")) {
             Ok(file) => serde_json::from_reader(file)
                 .map_err(|e| format!("Cannot load connection.json: {e}"))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Connection::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Connections::default(),
             Err(e) => return Err(err(e)),
         };
-        connection.validate()?;
+        for saved in connection.all() {
+            saved.validate()?;
+        }
+        for agent in &mut agents {
+            if let Some(binding) = &agent.connection {
+                binding.validate()?;
+            } else {
+                agent.connection = Some(connection.current.clone());
+                changed = true;
+            }
+        }
         let hub = Self {
             shared: Arc::new(Workspace {
                 root,
@@ -185,7 +232,41 @@ impl Hub {
     }
 
     pub fn connection(&self) -> Connection {
-        self.shared.connection.lock().unwrap().clone()
+        self.shared.connection.lock().unwrap().current.clone()
+    }
+
+    pub fn connections(&self) -> Vec<Connection> {
+        self.shared
+            .connection
+            .lock()
+            .unwrap()
+            .all()
+            .cloned()
+            .collect()
+    }
+
+    pub fn agent_connection(&self, agent: &Agent) -> Connection {
+        let binding = agent
+            .connection
+            .as_ref()
+            .expect("agents are bound on creation or load");
+        self.shared
+            .connection
+            .lock()
+            .unwrap()
+            .find(binding)
+            .unwrap_or(binding)
+            .clone()
+    }
+
+    fn saved_connection(&self, selected: &Connection) -> Result<Connection> {
+        self.shared
+            .connection
+            .lock()
+            .unwrap()
+            .find(selected)
+            .cloned()
+            .ok_or_else(|| "Save this connection in Settings first.".into())
     }
 
     pub fn save_connection(
@@ -199,13 +280,30 @@ impl Hub {
             return Err("Wait for active tasks to finish before changing connections.".into());
         }
         let mut stored = self.shared.connection.lock().unwrap();
+        let next = Connections {
+            others: stored
+                .all()
+                .filter(|old| !old.same_provider(&connection))
+                .cloned()
+                .collect(),
+            current: connection,
+        };
+        self.write_connections(&mut stored, next, prepare)
+    }
+
+    fn write_connections(
+        &self,
+        stored: &mut Connections,
+        next: Connections,
+        prepare: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let mut file = NamedTempFile::new_in(&self.shared.root).map_err(err)?;
-        serde_json::to_writer(&mut file, &connection).map_err(err)?;
+        serde_json::to_writer(&mut file, &next).map_err(err)?;
         file.as_file().sync_all().map_err(err)?;
         prepare()?;
         file.persist(self.shared.root.join("connection.json"))
             .map_err(err)?;
-        *stored = connection;
+        *stored = next;
         Ok(())
     }
 
@@ -230,9 +328,10 @@ impl Hub {
         Ok(result)
     }
 
-    pub fn add(&self, name: &str, role: &str, model: &str) -> Result<u64> {
+    pub fn add(&self, name: &str, role: &str, model: &str, connection: &Connection) -> Result<u64> {
         self.change(|agents| {
             validate_profile(agents, None, name, role, model)?;
+            let connection = self.saved_connection(connection)?;
             let id = agents
                 .iter()
                 .map(|a| a.id)
@@ -241,21 +340,110 @@ impl Hub {
                 .checked_add(1)
                 .ok_or("Agent ID limit reached")?;
             self.ensure_folder(id)?;
-            agents.push(Agent::new(id, name.trim(), role.trim(), model.trim()));
+            agents.push(Agent::new(
+                id,
+                name.trim(),
+                role.trim(),
+                model.trim(),
+                connection,
+            ));
             Ok(id)
         })
     }
 
-    pub fn update(&self, id: u64, name: &str, role: &str, model: &str) -> Result<()> {
+    pub fn update(
+        &self,
+        id: u64,
+        name: &str,
+        role: &str,
+        model: &str,
+        connection: &Connection,
+    ) -> Result<()> {
         self.change(|agents| {
             validate_profile(agents, Some(id), name, role, model)?;
             let a = find_mut(agents, id)?;
             if a.busy {
                 return Err("Wait for this task to finish before changing the profile.".into());
             }
+            a.connection = Some(self.saved_connection(connection)?);
             a.name = name.trim().into();
             a.role = role.trim().into();
             a.model = model.trim().into();
+            Ok(())
+        })
+    }
+
+    pub fn set_agent_connection(&self, id: u64, connection: &Connection) -> Result<()> {
+        self.change(|agents| {
+            let agent = find_mut(agents, id)?;
+            if agent.busy {
+                return Err("Wait for this task to finish before changing its connection.".into());
+            }
+            agent.connection = Some(self.saved_connection(connection)?);
+            Ok(())
+        })
+    }
+
+    pub fn connect_subscription(&self, id: u64, connection: Connection) -> Result<()> {
+        connection.validate()?;
+        if !Backend::SUBSCRIPTIONS.contains(&connection.backend) {
+            return Err("Choose a subscription for this chat.".into());
+        }
+        self.change(|agents| {
+            let agent = find_mut(agents, id)?;
+            if agent.busy {
+                return Err("Wait for this task to finish before changing its connection.".into());
+            }
+            let mut stored = self.shared.connection.lock().unwrap();
+            if let Some(saved) = stored.find(&connection) {
+                agent
+                    .model_overrides
+                    .retain(|entry| !entry.same_provider(saved));
+                if saved.model != connection.model {
+                    agent.model_overrides.push(connection.clone());
+                }
+                agent.connection = Some(saved.clone());
+            } else {
+                let mut others = stored.others.clone();
+                others.push(connection.clone());
+                let next = Connections {
+                    current: stored.current.clone(),
+                    others,
+                };
+                self.write_connections(&mut stored, next, || Ok(()))?;
+                agent.connection = Some(connection);
+            }
+            Ok(())
+        })
+    }
+
+    pub fn set_model(&self, id: u64, connection: &Connection, model: Option<&str>) -> Result<()> {
+        if let Some(model) = model {
+            validate_model(model)?;
+        }
+        self.change(|agents| {
+            let agent = find_mut(agents, id)?;
+            if !self.agent_connection(agent).same_provider(connection) {
+                return Err("The connection changed. Open the model picker again.".into());
+            }
+            if agent.busy {
+                return Err("Wait for this task to finish before changing its model.".into());
+            }
+            if connection.backend == Backend::Local {
+                let model = model.unwrap_or(&self.default_model);
+                validate_model(model)?;
+                agent.model = model.into();
+            } else {
+                agent
+                    .model_overrides
+                    .retain(|entry| !entry.same_provider(connection));
+                if let Some(model) = model {
+                    agent.model_overrides.push(Connection {
+                        model: model.into(),
+                        ..connection.clone()
+                    });
+                }
+            }
             Ok(())
         })
     }
@@ -480,15 +668,13 @@ fn validate_profile(
     role: &str,
     model: &str,
 ) -> Result<()> {
-    for (field, text, max) in [
-        ("Name", name, 80),
-        ("Instructions", role, 8192),
-        ("Model", model, 200),
-    ] {
-        if text.trim().is_empty() || text.len() > max {
-            return Err(format!("{field} must have 1–{max} bytes."));
-        }
+    if name.trim().is_empty() || name.len() > 80 {
+        return Err("Name must have 1–80 bytes.".into());
     }
+    if role.len() > 8192 {
+        return Err("Instructions can use up to 8192 bytes.".into());
+    }
+    validate_model(model.trim())?;
     if agents
         .iter()
         .any(|a| Some(a.id) != except && a.name.eq_ignore_ascii_case(name.trim()))

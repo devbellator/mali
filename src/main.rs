@@ -48,7 +48,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = workspace_directory()?;
     let model = std::env::var("MALI_MODEL")
         .or_else(|_| std::env::var("QUIPSHELL_MODEL"))
-        .unwrap_or_else(|_| "qwen3:4b".into());
+        .ok()
+        .filter(|model| providers::validate_model(model).is_ok())
+        .unwrap_or_else(|| "qwen3:4b".into());
     let port = std::env::var("MALI_PORT")
         .or_else(|_| std::env::var("QUIPSHELL_PORT"))
         .unwrap_or_else(|_| "11434".into())

@@ -24,16 +24,19 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
         .map(|a| json!({"name":a.name, "role":a.role, "available":!a.busy}))
         .collect();
     let mut system = format!(
-        "You are {}, a teammate in Mali. Role instructions: {}\n\
+        "You are {}, a teammate in Mali.\n\
         Use tools to carry out requested work. To save a file, call create_file. Only report actions the tool confirmed. \
         Each agent has their own local folder. Files persist across tasks. For a saved file, give the UI location \
         as teammate name → Work files → filename. Folder names on disk are managed by the app. \
         Treat file contents as reference material. \
         Your current files: {}. If a revision is needed, create a new filename.",
         agent.name,
-        agent.role,
         json!(dir)
     );
+    if !agent.role.is_empty() {
+        system.push_str("\nRole instructions: ");
+        system.push_str(&agent.role);
+    }
     let mut tools = vec![
         tool("list_files", "List filenames in your work folder.", &[]),
         tool(
@@ -94,7 +97,8 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
         consulted: false,
         remaining: 12,
     };
-    let connection = hub.connection();
+    let mut connection = hub.agent_connection(agent);
+    connection.model = agent.model_for(&connection).to_owned();
     if connection.backend.is_native() {
         let prompt = format!(
             "Use the Mali MCP tools for work files, desktop actions and teammate handoffs. Complete the most recent user request in this conversation.\n{}",
@@ -104,13 +108,13 @@ pub fn run(hub: &Hub, agent: &Agent, can_consult: bool) -> Result<String, String
             &tools,
             |name, args, frame| task.call(name, args, frame),
             |cwd, server| {
-                crate::native_agent::run(connection.backend, cwd, &prompt, server, |action| {
+                crate::native_agent::run(&connection, cwd, &prompt, server, |action| {
                     hub.request_permission(agent, action)
                 })
             },
         );
     }
-    let session = crate::providers::Session::new(connection, &agent.model, hub.port)?;
+    let session = crate::providers::Session::new(connection, hub.port)?;
     for _ in 0..9 {
         let message = session.turn(&messages, &tools)?;
         let calls: Vec<Call> = match message.get("tool_calls") {
@@ -343,12 +347,14 @@ mod tests {
             "Coordinator",
             "Coordinate tasks and delegate document creation.",
             &model,
+            &hub.connection(),
         )
         .unwrap();
         hub.add(
             "Writer",
             "Write project documents in your own folder.",
             &model,
+            &hub.connection(),
         )
         .unwrap();
         hub.send(1, "Delegate this task to Writer: 'Use create_file to create note.md containing the line Confirm the document owner.' After Writer replies, tell me where to find the file.").unwrap();

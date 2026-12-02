@@ -4,7 +4,7 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 ## Start on Mac
 
-[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Choose a provider in **Settings**, then select **Create a teammate** and give it a name and a role. Your first workspace starts empty. For a local connection, start Ollama and install a tool-capable model with a command such as `ollama pull qwen3:4b`.
+[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Connect your provider in **Settings**. Click **New agent**, choose a saved connection, type a name, and press Return to chat. For local chat, start Ollama and install a tool-capable model such as `ollama pull qwen3:4b`.
 
 ### Update an existing installation
 
@@ -18,14 +18,20 @@ On 0.7.0, use **Check for Updates…** under Mali’s menu bar icon. On 0.6.1 or
 | Claude Code | Install Claude Code and choose **Sign in with Claude Code**. Use a Claude account with Claude Code access. Mali runs the official client for each task. [Claude Code setup](https://code.claude.com/docs/en/setup) |
 | Grok | Install the Grok CLI. Choose **Sign in with Grok CLI**, complete the provider login, then save. The client uses its own account session. [Grok CLI](https://docs.grok.com/build/cli/headless-scripting) |
 | Google Antigravity | Install Antigravity CLI, choose **Sign in with Google Antigravity CLI**, and sign in to a Google account with Antigravity access. [Google’s client guide](https://antigravity.google/docs/cli/acp) |
-| Ollama on this device | Start [Ollama](https://ollama.com/download) and select your installed model under each teammate’s profile. The starter tag is `qwen3:4b`. |
+| Ollama on this device | Start [Ollama](https://ollama.com/download) and choose an installed model below the message box. The starter tag is `qwen3:4b`. |
 | Ollama account | Select **Open Ollama to sign in** and sign in to your account. Choose an available cloud model, then **Save connection**. Your Ollama plan’s usage limits apply. [Ollama Cloud](https://docs.ollama.com/cloud) |
 | Ollama Cloud API | Paste an [Ollama API key](https://ollama.com/settings/keys), choose a hosted model, then save. |
 | xAI API key | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model available to your account. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
 
 ChatGPT credentials stay in macOS Keychain. The other three clients manage their own credentials. Each native task starts in an empty temporary folder. Mali’s tools provide access to the teammate’s files, handoffs and enabled Linux desktop. Grok’s workspace sandbox also permits host file reads and network access. Google uses its locally available sandbox and permission settings. When a client requests approval for an action, Mali shows the request in the app. Each provider sets account eligibility and usage limits.
 
-Cloud model selection applies to all teammates. Tasks send recent conversation, role instructions, and any file contents the agent reads to that provider. A switch applies to future tasks and can include earlier chat in their context. On macOS, pasted keys are stored in the login Keychain. To replace one, paste the new value and save. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Saving the connection validates its settings locally. The first task checks access with the provider.
+To switch subscriptions, click the provider name below the message box. Choose a saved account, or select **Connect ChatGPT…** or another provider. In ChatGPT setup, choose your account and model, then **Use in this chat**. Mali remembers the choice for this agent. You can also pick the saved connection when creating another agent. Settings controls the default for new agents. Claude, Grok, Google and Ollama use the current session in their respective clients.
+
+Click **Model** below the message box to choose a model for that agent. ChatGPT lists models available to that account, and local Ollama lists installed models. For other connections, enter an identifier supported by the provider. **Use default** restores the connection’s model, and **Provider default** lets a signed-in CLI choose.
+
+Click **Close**, the window’s **×**, or press **Escape** to leave Settings. A complete connection saves on close. An unfinished selection stays in Settings until you quit Mali, and a pending ChatGPT sign-in can finish in the background. To store a new or replacement API key in macOS Keychain, click **Save connection**. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Tasks send recent chat, agent instructions and any files the agent reads to the selected provider. The first task checks access.
+
+Mali reads saved credentials silently. If macOS blocks a saved ChatGPT account, choose **Unlock saved ChatGPT account**. If your browser sign-in finishes and Keychain still needs approval to store it, choose **Unlock to save ChatGPT sign-in** in the same form. For a blocked API key, choose **Authorize saved credential** in Settings. The “org.quipshell.desktop” entry is Mali’s original Keychain service name. **Always Allow** authorizes future reads by this copy of Mali. Ad-hoc-signed updates can require fresh authorization. Distributors should keep the same bundle identifier and Developer ID signing identity across [releases](#distribute-a-notarized-mac-build). Local Ollama, Claude Code, Grok CLI and Google Antigravity can run without opening Mali’s Keychain item.
 
 ## Give a teammate a computer
 
@@ -35,7 +41,7 @@ Cloud model selection applies to all teammates. Tasks send recent conversation, 
 
 Each desktop opens Mousepad with `~/Documents/Notebook.txt` and includes the lightweight NetSurf browser. Modern sites that require extensive JavaScript may need a different browser. Tool-capable models can read window titles, launch apps, type and press keys. Visual tasks such as clicking a particular item require a model that supports both screenshots and tools. Viewing the screen yourself works independently of the model.
 
-Save documents before selecting **Stop computer**. Mali retains the teammate’s home in a Docker named volume and reconnects using the desktop identity in the app workspace. **Files** in the sidebar opens the teammate’s separate chat work folder. Back up the app workspace and the Docker home volumes together to restore both. [Docker volume storage](https://docs.docker.com/engine/storage/volumes/)
+Save documents before selecting **Stop computer**. Mali retains the teammate’s home in a Docker named volume and reconnects using the desktop identity in the app workspace. Choose **Files** at the top of the chat to open the teammate’s separate chat work folder. Back up the app workspace and the Docker home volumes together to restore both. [Docker volume storage](https://docs.docker.com/engine/storage/volumes/)
 
 The local app must be running and the Mac awake for agents to work. A guest has outbound network access through Docker and can reach services available on that network. Mali mounts only that teammate’s home volume, uses an unprivileged guest account and publishes no desktop ports. Screenshots requested by an agent are sent to its selected model provider. Taking control blocks new agent input and captures until handback. For jobs that continue while the Mac sleeps, see the [always-on server design](CLOUD.md).
 
@@ -61,6 +67,15 @@ uvx pocket-tts serve --host 127.0.0.1 --port 7984 --default-voice "$HOME/Music/m
 ## Work with multiple teammates
 
 Create a second teammate, then ask the first to consult it by name. Expand the activity in the conversation to follow the handoff. Open the teammate’s **Files** tab to see what it saved. You can also drop a UTF-8 text file into the teammate’s window. Each teammate handles one task at a time and can consult one available teammate per task.
+
+## Code architecture
+
+| Layer | What runs there |
+| --- | --- |
+| Desktop | Rust and egui draw the agent roster, chat, Settings and computer viewer. Objective-C connects the Mac menu bar, Keychain, voice and Sparkle updater. [Desktop](src/desktop.rs) · [Mac integrations](native/) |
+| Workspace | A shared Rust `Hub` persists profiles, conversations and connection choices in local JSON. Each active agent has a background task and can hand work to a teammate. [Team and storage](src/team.rs) |
+| Models and tools | The task loop uses the agent’s saved connection. ChatGPT and HTTP providers call model endpoints. Claude Code, Grok and Google use their installed clients, with access to Mali’s task tools. [Task loop](src/runtime.rs) · [HTTP providers](src/providers.rs) · [Native clients](src/native_agent.rs) |
+| Linux computer | The Rust desktop controller starts or reconnects to an agent’s Docker container. The Debian image contains the desktop, editor and browser. [Controller](src/computer.rs) · [Guest image](guest/Dockerfile) |
 
 ## Storage
 
@@ -108,6 +123,13 @@ clang -fobjc-arc -framework Foundation native/wake.m native/wake_test.m -o /tmp/
 /tmp/mali-wake-test
 clang -fobjc-arc -fblocks -framework Foundation -framework AppKit -framework AVFoundation -framework ServiceManagement -framework Speech native/speech_test.m native/wake.m native/pocket.m -o /tmp/mali-speech-test
 /tmp/mali-speech-test
+```
+
+To verify automatic credential access against a temporary Mac keychain, run these two commands.
+
+```sh
+clang -fobjc-arc -fblocks -Wno-deprecated-declarations native/credentials_test.m -framework Foundation -framework Security -o /tmp/mali-credentials-test
+/tmp/mali-credentials-test
 ```
 
 With a local Pocket TTS server running on port 7984 and a Mac with audio output, run `python3 native/test_pocket.py` to check voice playback and cancellation.

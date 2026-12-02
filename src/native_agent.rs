@@ -1,4 +1,4 @@
-use crate::providers::Backend;
+use crate::providers::{Backend, Connection};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -314,7 +314,7 @@ impl Drop for Process {
 }
 
 pub fn run(
-    backend: Backend,
+    connection: &Connection,
     cwd: &Path,
     prompt: &str,
     mcp: &Value,
@@ -333,10 +333,10 @@ pub fn run(
     {
         return Err("The native agent requires Mali’s task-scoped MCP server.".into());
     }
-    let path = program(backend)?;
-    match backend {
-        Backend::Claude => claude(path, cwd, prompt, mcp),
-        Backend::Grok | Backend::Google => acp(path, backend, cwd, prompt, mcp, permission),
+    let path = program(connection.backend)?;
+    match connection.backend {
+        Backend::Claude => claude(path, cwd, prompt, mcp, &connection.model),
+        Backend::Grok | Backend::Google => acp(path, connection, cwd, prompt, mcp, permission),
         _ => Err("This provider does not use a native subscription agent.".into()),
     }
 }
@@ -349,7 +349,13 @@ fn require_claude_subscription(status: &Value) -> Result<(), String> {
     }
 }
 
-fn claude(path: PathBuf, cwd: &Path, prompt: &str, mcp: &Value) -> Result<String, String> {
+fn claude(
+    path: PathBuf,
+    cwd: &Path,
+    prompt: &str,
+    mcp: &Value,
+    model: &str,
+) -> Result<String, String> {
     let mut status_command = clean_command(&path);
     status_command.current_dir(cwd).args(["auth", "status"]);
     let mut status_process = Process::spawn(status_command)?;
@@ -404,6 +410,9 @@ fn claude(path: PathBuf, cwd: &Path, prompt: &str, mcp: &Value) -> Result<String
             "--output-format",
             "json",
         ]);
+    if !model.is_empty() {
+        command.arg(format!("--model={model}"));
+    }
     let mut process = Process::spawn(command)?;
     process.write(prompt.as_bytes().to_vec())?;
     process.input.take();
@@ -567,22 +576,21 @@ fn check_google_settings() -> Result<(), String> {
 
 fn acp(
     path: PathBuf,
-    backend: Backend,
+    connection: &Connection,
     cwd: &Path,
     prompt: &str,
     mcp: &Value,
     permission: impl Fn(&str) -> bool,
 ) -> Result<String, String> {
+    let backend = connection.backend;
     let mut command = clean_command(&path);
     command.current_dir(cwd);
     if backend == Backend::Grok {
-        command.args([
-            "--no-auto-update",
-            "--sandbox",
-            "workspace",
-            "agent",
-            "stdio",
-        ]);
+        command.args(["--no-auto-update", "--sandbox", "workspace"]);
+        if !connection.model.is_empty() {
+            command.arg(format!("--model={}", connection.model));
+        }
+        command.args(["agent", "stdio"]);
     } else {
         check_google_settings()?;
         command.args(["acp", "--sandbox", "--disable-telemetry"]);
@@ -628,6 +636,28 @@ fn acp(
         .ok_or("The provider returned no ACP session ID.")?
         .to_owned();
     acp.session = Some(session_id.clone());
+    if backend == Backend::Google && !connection.model.is_empty() {
+        let option = acp_model_option(&session)
+            .ok_or("This client does not offer model selection. Choose Provider default below the message box, or update the client.")?;
+        if option["currentValue"] != connection.model {
+            let id = option["id"]
+                .as_str()
+                .ok_or("The provider returned an invalid model selector.")?;
+            let updated = acp.request(
+                "session/set_config_option",
+                json!({"sessionId":session_id, "configId":id, "value":connection.model}),
+                &permission,
+            ).map_err(|error| format!("Could not select model '{}'. Choose an identifier your provider offers. {error}", connection.model))?;
+            if acp_model_option(&updated)
+                .is_none_or(|option| option["currentValue"] != connection.model)
+            {
+                return Err(format!(
+                    "The provider did not select model '{}'. Choose another model below the message box.",
+                    connection.model
+                ));
+            }
+        }
+    }
     let completed = acp.request(
         "session/prompt",
         json!({"sessionId":session_id, "prompt":[{"type":"text", "text":prompt}]}),
@@ -642,6 +672,13 @@ fn acp(
     Ok(acp.text)
 }
 
+fn acp_model_option(session: &Value) -> Option<&Value> {
+    session["configOptions"].as_array()?.iter().find(|option| {
+        option["type"] == "select"
+            && (option["category"] == "model"
+                || (option["category"].is_null() && option["id"] == "model"))
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

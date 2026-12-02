@@ -45,6 +45,12 @@ impl ChatSettings {
         self.accounts.iter().find(|a| a.client_id == draft.account)
     }
 
+    pub(super) fn account_name(&self, draft: &Connection) -> Option<String> {
+        self.chosen(draft)
+            .filter(|account| !account.email.is_empty())
+            .map(|account| account.email.clone())
+    }
+
     pub(super) fn ready(&self, draft: &Connection) -> bool {
         self.waiting.is_none()
             && self.sign_in.is_none()
@@ -54,7 +60,18 @@ impl ChatSettings {
             && self.models.iter().any(|m| m.slug == draft.model)
     }
 
-    fn poll(&mut self, ctx: &egui::Context, draft: &mut Connection) {
+    pub(super) fn error(&self) -> Option<&str> {
+        (!self.message.is_empty()).then_some(self.message.as_str())
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.waiting.is_some() || self.sign_in.is_some()
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context, draft: &mut Connection) {
+        if self.pending() {
+            ctx.request_repaint_after(Duration::from_millis(150));
+        }
         if let Some(result) = self.sign_in.as_mut().and_then(SignIn::poll) {
             self.sign_in = None;
             match result {
@@ -76,7 +93,7 @@ impl ChatSettings {
         match update {
             Ok(Update::Accounts(accounts)) => {
                 self.accounts = accounts;
-                if self.chosen(draft).is_none() {
+                if draft.account.is_empty() {
                     draft.account = self
                         .accounts
                         .iter()
@@ -98,7 +115,7 @@ impl ChatSettings {
                 self.sign_in = Some(sign_in);
             }
             Ok(Update::Models(models)) => {
-                if !models.iter().any(|m| m.slug == draft.model) {
+                if draft.model.is_empty() {
                     draft.model = models.first().map(|m| m.slug.clone()).unwrap_or_default();
                 }
                 self.models = models;
@@ -143,6 +160,7 @@ impl ChatSettings {
                     account.email.clone()
                 }
             };
+            let account_label = ui.label("Account");
             egui::ComboBox::from_id_salt("chatgpt_account")
                 .selected_text(self.chosen(draft).map(label).unwrap_or_default())
                 .show_ui(ui, |ui| {
@@ -153,7 +171,9 @@ impl ChatSettings {
                             label(account),
                         );
                     }
-                });
+                })
+                .response
+                .labelled_by(account_label.id);
             if draft.account != previous {
                 self.models.clear();
                 draft.model.clear();
@@ -177,6 +197,7 @@ impl ChatSettings {
                         .find(|m| m.slug == draft.model)
                         .map(|m| m.display_name.as_str())
                         .unwrap_or("Choose a model");
+                    let model_label = ui.label("Default model");
                     egui::ComboBox::from_id_salt("chatgpt_model")
                         .selected_text(display)
                         .show_ui(ui, |ui| {
@@ -187,7 +208,9 @@ impl ChatSettings {
                                     &m.display_name,
                                 );
                             }
-                        });
+                        })
+                        .response
+                        .labelled_by(model_label.id);
                 }
                 if ui.small_button("Refresh available models").clicked() {
                     self.catalog(id.clone());
@@ -218,9 +241,139 @@ impl ChatSettings {
         }
         if !self.message.is_empty() {
             ui.label(&self.message);
+            #[cfg(target_os = "macos")]
+            if crate::keys::mac::needs_authorization(&self.message) {
+                ui.weak("In the macOS prompt, Always Allow trusts this copy of Mali. Allow grants one read.");
+                if ui.button("Authorize saved credential").clicked() {
+                    self.start(|| chatgpt::authorize_accounts().map(Update::Accounts));
+                }
+            }
             if ui.small_button("Reload accounts").clicked() {
                 self.reload();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{providers::Backend, settings::Settings, team::Hub};
+
+    #[test]
+    fn closing_during_catalog_load_saves_when_background_result_arrives() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
+        let mut settings = Settings::new(hub.connection());
+        settings.draft.backend = Backend::ChatGpt;
+        settings.draft.account = "test-account".into();
+        settings.chat.accounts = vec![Account {
+            client_id: "test-account".into(),
+            subject: "test-user".into(),
+            email: String::new(),
+            signed_in: true,
+            plan_enabled: true,
+        }];
+        settings.chat.loaded = true;
+        let (tx, rx) = mpsc::channel();
+        settings.chat.waiting = Some(rx);
+        settings.close(&hub);
+        assert!(!settings.open);
+        assert!(hub.connection().backend == Backend::Local);
+        tx.send(Ok(Update::Models(vec![Model {
+            slug: "available-model".into(),
+            display_name: "Available model".into(),
+        }])))
+        .unwrap();
+        settings.show(&egui::Context::default(), &hub, false);
+        assert!(!settings.open);
+        assert!(hub.connection().backend == Backend::ChatGpt);
+        assert_eq!(hub.connection().model, "available-model");
+        assert!(!settings.changed());
+    }
+
+    #[test]
+    fn failed_background_connection_reopens_with_previous_connection_intact() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
+        let mut settings = Settings::new(hub.connection());
+        settings.draft.backend = Backend::ChatGpt;
+        let (tx, rx) = mpsc::channel();
+        settings.chat.waiting = Some(rx);
+        settings.chat.loaded = true;
+        settings.close(&hub);
+        tx.send(Err("Account unavailable".into())).unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            settings.show(ctx, &hub, false)
+        });
+        assert!(settings.open);
+        assert!(settings.message.contains("not saved"));
+        assert_eq!(settings.chat.message, "Account unavailable");
+        assert!(hub.connection().backend == Backend::Local);
+    }
+
+    #[test]
+    fn failed_additional_sign_in_is_visible_even_without_a_draft_change() {
+        let directory = tempfile::tempdir().unwrap();
+        let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
+        let connection = Connection {
+            backend: Backend::ChatGpt,
+            account: "existing-account".into(),
+            model: "existing-model".into(),
+            ..Connection::default()
+        };
+        hub.save_connection(connection.clone(), || Ok(())).unwrap();
+        let mut settings = Settings::new(connection.clone());
+        let (tx, rx) = mpsc::channel();
+        settings.chat.waiting = Some(rx);
+        settings.chat.loaded = true;
+        settings.close(&hub);
+        assert!(!settings.open);
+        tx.send(Err("Additional sign-in expired".into())).unwrap();
+        let ctx = egui::Context::default();
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            settings.show(ctx, &hub, false)
+        });
+        assert!(settings.open);
+        assert!(settings.message.contains("Additional sign-in expired"));
+        assert!(hub.connection() == connection);
+    }
+
+    #[test]
+    fn refreshing_catalog_does_not_replace_an_existing_model_without_user_choice() {
+        let mut chat = ChatSettings::default();
+        let mut draft = Connection {
+            backend: Backend::ChatGpt,
+            account: "existing-account".into(),
+            model: "existing-model".into(),
+            ..Connection::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        chat.waiting = Some(rx);
+        tx.send(Ok(Update::Models(vec![Model {
+            slug: "different-model".into(),
+            display_name: "Different model".into(),
+        }])))
+        .unwrap();
+        chat.poll(&egui::Context::default(), &mut draft);
+        assert_eq!(draft.model, "existing-model");
+    }
+
+    #[test]
+    fn refreshing_accounts_preserves_an_existing_account_without_user_choice() {
+        let mut chat = ChatSettings::default();
+        let mut draft = Connection {
+            backend: Backend::ChatGpt,
+            account: "existing-account".into(),
+            model: "existing-model".into(),
+            ..Connection::default()
+        };
+        let (tx, rx) = mpsc::channel();
+        chat.waiting = Some(rx);
+        tx.send(Ok(Update::Accounts(Vec::new()))).unwrap();
+        chat.poll(&egui::Context::default(), &mut draft);
+        assert_eq!(draft.account, "existing-account");
+        assert_eq!(draft.model, "existing-model");
     }
 }

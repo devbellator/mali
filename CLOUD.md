@@ -1,6 +1,8 @@
 # Always-on agent computers
 
-The free Mac app runs agents and their Linux desktops locally. This proposal would run the task and its desktop on a server so work can continue after the Mac disconnects.
+The free Mac app runs tasks on the Mac. Choosing **Computer → Start computer** gives that teammate a Debian 12 desktop in local Docker, with its own screen and persistent home volume. Desktop tasks need the Mac awake and Docker running. The hosted version described below is a design proposal.
+
+Grok Bot gives each user a persistent Firecracker microVM. That user's personal Bots share the machine, and delegated coding tasks can run on separate cloud computers. Grok's architecture guide identifies the virtualization technology and leaves the Linux distribution unspecified. [Grok Bot architecture](https://docs.grok.com/grok-bot/teams-and-enterprises#architecture)
 
 ## First hosted version
 

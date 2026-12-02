@@ -5,8 +5,10 @@ fn open(root: &Path) -> Hub {
     let model = "model".to_owned();
     let hub = Hub::open(root.to_owned(), model.clone(), 11434).unwrap();
     if hub.snapshot().is_empty() {
-        hub.add("First", "Maintain owned files.", &model).unwrap();
-        hub.add("Second", "Maintain owned files.", &model).unwrap();
+        hub.add("First", "Maintain owned files.", &model, &hub.connection())
+            .unwrap();
+        hub.add("Second", "Maintain owned files.", &model, &hub.connection())
+            .unwrap();
     }
     hub
 }
@@ -18,9 +20,7 @@ fn new_workspace_is_empty_and_only_restores_teammates_that_were_added() {
     let hub = Hub::open(dir.path().into(), model.clone(), 11434).unwrap();
     assert!(hub.snapshot().is_empty());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-    let id = hub
-        .add("Writer", "Maintain project notes.", &model)
-        .unwrap();
+    let id = hub.add("Writer", "", &model, &hub.connection()).unwrap();
     assert_eq!(id, 1);
     assert!(hub.snapshot()[0].entries.is_empty());
     drop(hub);
@@ -28,6 +28,7 @@ fn new_workspace_is_empty_and_only_restores_teammates_that_were_added() {
     let agents = restored.snapshot();
     assert_eq!(agents.len(), 1);
     assert_eq!(agents[0].name, "Writer");
+    assert!(agents[0].role.is_empty());
     assert!(agents[0].entries.is_empty());
 }
 
@@ -46,7 +47,10 @@ fn rejected_changes_preserve_memory_and_persisted_state() {
 
     fs::remove_file(dir.path().join("team.json")).unwrap();
     fs::create_dir(dir.path().join("team.json")).unwrap();
-    assert!(hub.update(1, "Uncommitted", "role", "model").is_err());
+    assert!(
+        hub.update(1, "Uncommitted", "role", "model", &hub.connection())
+            .is_err()
+    );
     assert_eq!(hub.snapshot()[0].name, "First");
     assert!(dir.path().join("team.json").is_dir());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
@@ -159,6 +163,93 @@ fn existing_workspace_defaults_to_local_and_saves_only_valid_connection_settings
 }
 
 mod computers;
+
+#[test]
+fn chat_models_follow_the_agent_and_account_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path());
+    let local = hub.connection();
+    hub.set_model(1, &local, Some("local-choice")).unwrap();
+    let account = Connection {
+        backend: crate::providers::Backend::ChatGpt,
+        account: "first-account".into(),
+        model: "team-default".into(),
+        ..Connection::default()
+    };
+    hub.save_connection(account.clone(), || Ok(())).unwrap();
+    assert!(
+        hub.agent_connection(&hub.snapshot()[0])
+            .same_provider(&local)
+    );
+    hub.update(1, "First", "", "local-choice", &account)
+        .unwrap();
+    assert!(hub.set_model(1, &local, Some("stale")).is_err());
+    hub.set_model(1, &account, Some("agent-choice")).unwrap();
+    let other = Connection {
+        account: "second-account".into(),
+        ..account.clone()
+    };
+    hub.save_connection(other.clone(), || Ok(())).unwrap();
+    assert_eq!(hub.snapshot()[0].model_for(&other), "team-default");
+    assert!(hub.set_model(1, &other, Some("wrong-account")).is_err());
+    assert!(
+        hub.agent_connection(&hub.snapshot()[0])
+            .same_provider(&account)
+    );
+    let id = hub.add("Third", "", "model", &other).unwrap();
+    assert!(
+        hub.agent_connection(&hub.snapshot()[(id - 1) as usize])
+            .same_provider(&other)
+    );
+    let changed = Connection {
+        model: "new-default".into(),
+        ..account
+    };
+    hub.save_connection(changed.clone(), || Ok(())).unwrap();
+    drop(hub);
+    let hub = open(dir.path());
+    let agents = hub.snapshot();
+    assert!(hub.agent_connection(&agents[0]).same_provider(&changed));
+    assert!(hub.agent_connection(&agents[1]).same_provider(&local));
+    assert!(hub.agent_connection(&agents[2]).same_provider(&other));
+    assert_eq!(hub.connections().len(), 3);
+    assert_eq!(agents[0].model_for(&changed), "agent-choice");
+    assert_eq!(agents[1].model_for(&changed), "new-default");
+    assert_eq!(agents[0].model_for(&local), "local-choice");
+    assert!(hub.set_model(1, &changed, Some("invalid model")).is_err());
+    assert_eq!(hub.snapshot()[0].model_for(&changed), "agent-choice");
+    hub.set_model(1, &changed, None).unwrap();
+    assert_eq!(hub.snapshot()[0].model_for(&changed), "new-default");
+    hub.save_connection(local.clone(), || Ok(())).unwrap();
+    hub.update(1, "First", "", "local-choice", &local).unwrap();
+    hub.set_model(1, &local, None).unwrap();
+    assert_eq!(hub.snapshot()[0].model_for(&local), hub.default_model);
+    hub.begin(1, "active task", None).unwrap();
+    assert!(hub.set_model(1, &local, Some("new-model")).is_err());
+}
+
+#[test]
+fn legacy_agents_keep_the_connection_used_before_upgrading() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    fs::write(
+        root.join("connection.json"),
+        r#"{"backend":"chat_gpt","account":"original","model":"plan-model"}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("team.json"),
+        r#"[{"id":1,"name":"Existing","role":"","model":"local","busy":false,"entries":[]}]"#,
+    )
+    .unwrap();
+    let hub = Hub::open(root.into(), "local".into(), 11434).unwrap();
+    hub.save_connection(Connection::default(), || Ok(()))
+        .unwrap();
+    drop(hub);
+    let hub = Hub::open(root.into(), "local".into(), 11434).unwrap();
+    assert_eq!(hub.agent_connection(&hub.snapshot()[0]).account, "original");
+    assert!(hub.connection().backend == Backend::Local);
+}
 
 #[test]
 fn shared_snapshots_remain_stable_after_a_new_entry() {

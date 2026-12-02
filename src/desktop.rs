@@ -1,11 +1,17 @@
+mod model_picker;
+#[cfg(test)]
+mod tests;
+
+use crate::providers::Connection;
 use crate::team::{Agent, EntryKind, Hub};
 use eframe::egui::{self, Color32, RichText};
+use model_picker::ModelPicker;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
 const INK: Color32 = Color32::from_rgb(39, 38, 35);
-const MUTED: Color32 = Color32::from_rgb(121, 117, 109);
+const MUTED: Color32 = Color32::from_rgb(93, 90, 83);
 const TEAL: Color32 = Color32::from_rgb(69, 82, 69);
 const CANVAS: Color32 = Color32::from_rgb(250, 249, 246);
 
@@ -14,10 +20,14 @@ pub struct Desktop {
     selected: Option<u64>,
     drafts: HashMap<u64, String>,
     creating: bool,
+    focus_name: bool,
+    focus_composer: bool,
+    model_picker: Option<ModelPicker>,
     editing: Option<u64>,
     name: String,
     role: String,
     model: String,
+    profile_connection: Connection,
     error: Option<String>,
     show_files: bool,
     preview: Option<(String, String)>,
@@ -29,15 +39,20 @@ pub struct Desktop {
 impl Desktop {
     pub fn new(hub: Hub) -> Self {
         let model = hub.default_model.clone();
+        let profile_connection = hub.connection();
         Self {
             hub,
             selected: None,
             drafts: HashMap::new(),
             creating: false,
+            focus_name: false,
+            focus_composer: false,
+            model_picker: None,
             editing: None,
             name: String::new(),
             role: String::new(),
             model,
+            profile_connection,
             error: None,
             show_files: false,
             preview: None,
@@ -47,15 +62,32 @@ impl Desktop {
         }
     }
 
+    fn new_agent(&mut self) {
+        self.editing = None;
+        self.name.clear();
+        self.role.clear();
+        self.model = self.hub.default_model.clone();
+        self.profile_connection = self.hub.connection();
+        self.error = None;
+        self.creating = true;
+        self.focus_name = true;
+        self.model_picker = None;
+    }
+
     fn style(&mut self, ctx: &egui::Context) {
         let mut style = (*ctx.style()).clone();
         style.visuals = egui::Visuals::light();
         style.visuals.override_text_color = Some(INK);
+        style.visuals.weak_text_color = Some(MUTED);
+        style.visuals.hyperlink_color = Color32::from_rgb(28, 94, 139);
         style.visuals.panel_fill = CANVAS;
         style.visuals.window_fill = Color32::WHITE;
         style.visuals.extreme_bg_color = Color32::WHITE;
         style.visuals.selection.bg_fill = Color32::from_rgb(224, 229, 217);
-        style.visuals.selection.stroke = egui::Stroke::new(1.0, TEAL);
+        style.visuals.selection.stroke = egui::Stroke::new(2.0, TEAL);
+        style.visuals.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1.0, Color32::from_rgb(133, 130, 122));
+        style.visuals.widgets.active.bg_stroke = egui::Stroke::new(2.0, TEAL);
         style.visuals.widgets.active.bg_fill = Color32::from_rgb(224, 229, 217);
         style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(238, 236, 229);
         style.spacing.item_spacing = egui::vec2(10.0, 10.0);
@@ -92,24 +124,12 @@ impl Desktop {
                         open_settings = ui.button("Settings").clicked();
                     });
                 });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.hub.connection().backend.label())
-                            .size(11.0)
-                            .color(MUTED),
-                    )
-                    .truncate(),
-                );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Agents").strong().color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("+ New").clicked() {
-                            self.editing = None;
-                            self.name.clear();
-                            self.role.clear();
-                            self.model = self.hub.default_model.clone();
-                            self.creating = true;
+                        if ui.button("New agent").clicked() {
+                            self.new_agent();
                         }
                     });
                 });
@@ -143,12 +163,7 @@ impl Desktop {
                                         if agent.busy {
                                             ui.add(egui::Spinner::new().size(12.0));
                                         } else {
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                egui::vec2(8.0, 14.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().circle_filled(rect.center(), 3.0, TEAL);
-                                            response.on_hover_text("Ready");
+                                            ui.label(RichText::new("Ready").small().color(MUTED));
                                         }
                                     });
                                     let preview = if agent.busy {
@@ -171,30 +186,45 @@ impl Desktop {
                                             })
                                             .unwrap_or_else(|| agent.role.clone())
                                     };
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(preview).size(12.0).color(MUTED),
-                                        )
-                                        .truncate(),
-                                    );
+                                    if !preview.is_empty() {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(preview).size(12.0).color(MUTED),
+                                            )
+                                            .truncate(),
+                                        );
+                                    }
                                 })
                                 .response;
-                            if ui
-                                .interact(
-                                    response.rect,
-                                    ui.id().with(agent.id),
-                                    egui::Sense::click(),
+                            let row = ui.interact(
+                                response.rect,
+                                ui.id().with(agent.id),
+                                egui::Sense::click(),
+                            );
+                            row.widget_info(|| {
+                                egui::WidgetInfo::selected(
+                                    egui::WidgetType::SelectableLabel,
+                                    true,
+                                    selected,
+                                    format!(
+                                        "{}, {}",
+                                        agent.name,
+                                        if agent.busy { "Working" } else { "Ready" }
+                                    ),
                                 )
-                                .clicked()
-                            {
+                            });
+                            if row.has_focus() {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    10.0,
+                                    egui::Stroke::new(2.0, TEAL),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if row.clicked() {
                                 self.selected = Some(agent.id);
                                 self.preview = None;
                             }
-                        }
-                        if agents.is_empty() {
-                            ui.label(
-                                RichText::new("Add your first agent to get started.").color(MUTED),
-                            );
                         }
                     });
             });
@@ -258,16 +288,15 @@ impl Desktop {
     }
 
     fn conversation(&mut self, ctx: &egui::Context, agent: &Agent) {
-        let connection = self.hub.connection();
-        let model: &str = if connection.backend == crate::providers::Backend::Local {
-            &agent.model
-        } else if connection.backend.is_native() {
-            connection.backend.label()
+        let connection = self.hub.agent_connection(agent);
+        let model = agent.model_for(&connection);
+        let label = if model.is_empty() {
+            "Provider default"
         } else {
-            &connection.model
+            model
         };
         egui::TopBottomPanel::top("conversation_header")
-            .exact_height(82.0)
+            .exact_height(if agent.busy { 82.0 } else { 58.0 })
             .frame(
                 egui::Frame::new()
                     .fill(Color32::WHITE)
@@ -303,7 +332,11 @@ impl Desktop {
                             self.name = agent.name.clone();
                             self.role = agent.role.clone();
                             self.model = agent.model.clone();
+                            self.profile_connection = connection.clone();
+                            self.error = None;
+                            self.focus_name = true;
                             self.creating = true;
+                            self.model_picker = None;
                         }
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add(
@@ -314,16 +347,12 @@ impl Desktop {
                         });
                     },
                 );
-                ui.horizontal(|ui| {
-                    if agent.busy {
+                if agent.busy {
+                    ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(14.0));
                         ui.label(RichText::new("Working").color(TEAL).size(12.0));
-                    }
-                    ui.add(
-                        egui::Label::new(RichText::new(model).color(MUTED).size(11.0)).truncate(),
-                    )
-                    .on_hover_text(model);
-                });
+                    });
+                }
             });
 
         egui::TopBottomPanel::bottom("composer")
@@ -338,10 +367,17 @@ impl Desktop {
                 let response = ui.add_sized(
                     [ui.available_width(), 60.0],
                     egui::TextEdit::multiline(draft)
+                        .id_salt(("message", agent.id))
                         .hint_text(format!("Message {}…", agent.name))
                         .desired_rows(2)
                         .interactive(!agent.busy),
                 );
+                ctx.accesskit_node_builder(response.id, |node| {
+                    node.set_label(format!("Message {}", agent.name))
+                });
+                if std::mem::take(&mut self.focus_composer) {
+                    response.request_focus();
+                }
                 let shortcut = response.has_focus()
                     && ctx.input(|input| {
                         input.modifiers.command && input.key_pressed(egui::Key::Enter)
@@ -358,15 +394,28 @@ impl Desktop {
                                     .fill(TEAL),
                             )
                             .clicked();
-                        let hint = if cfg!(target_os = "macos") {
-                            "⌘ Enter to send"
-                        } else {
-                            "Ctrl Enter to send"
-                        };
-                        ui.add(
-                            egui::Label::new(RichText::new(hint).size(11.0).color(MUTED))
-                                .truncate(),
-                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !agent.busy,
+                                    egui::Button::new(format!("Model · {label}")).truncate(),
+                                )
+                                .on_hover_text("Choose this agent’s model")
+                                .clicked()
+                            {
+                                self.model_picker = Some(ModelPicker::new(
+                                    agent,
+                                    connection.clone(),
+                                    self.hub.port,
+                                    ctx,
+                                ));
+                            }
+                            let provider = connection.label();
+                            ui.add(
+                                egui::Label::new(RichText::new(&provider).color(MUTED)).truncate(),
+                            )
+                            .on_hover_text(provider);
+                        });
                     },
                 );
                 if (send || shortcut) && !agent.busy && !draft.trim().is_empty() {
@@ -388,7 +437,9 @@ impl Desktop {
                         if agent.entries.is_empty() {
                             ui.add_space(12.0);
                             ui.heading(format!("What can {} help with?", agent.name));
-                            ui.label(&agent.role);
+                            if !agent.role.is_empty() {
+                                ui.label(&agent.role);
+                            }
                         }
                         let mut index = 0;
                         while index < agent.entries.len() {
@@ -465,66 +516,121 @@ impl Desktop {
                         }
                     });
             });
+        if let Some(picker) = &mut self.model_picker
+            && !picker.show(ctx, &self.hub, agent)
+        {
+            self.model_picker = None;
+            self.focus_composer = !agent.busy;
+        }
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         if self.creating {
-            let mut open = true;
             let mut created = false;
-            egui::Window::new(if self.editing.is_some() {
-                "Edit teammate"
-            } else {
-                "Create a teammate"
-            })
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(430.0)
-            .show(ctx, |ui| {
-                ui.label("Name");
-                ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
-                ui.label("Role and instructions");
-                ui.add(
-                    egui::TextEdit::multiline(&mut self.role)
-                        .hint_text("What should this teammate help with? How should it work?")
-                        .desired_rows(5)
-                        .desired_width(f32::INFINITY),
-                );
-                if self.hub.connection().backend == crate::providers::Backend::Local {
-                    ui.label("Local model");
+            let modal = egui::Modal::new(egui::Id::new("agent_profile")).show(ctx, |ui| {
+                ui.set_width(if self.editing.is_some() { 400.0 } else { 320.0 });
+                ui.heading(if self.editing.is_some() {
+                    "Edit agent"
+                } else {
+                    "New agent"
+                });
+                let name_label = ui.label("Name");
+                let name = ui
+                    .add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY))
+                    .labelled_by(name_label.id);
+                if std::mem::take(&mut self.focus_name) {
+                    name.request_focus();
+                }
+                let enter = self.editing.is_none()
+                    && name.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let label = ui.label("Connection");
+                let picker = egui::ComboBox::from_id_salt("agent_connection")
+                    .width(ui.available_width())
+                    .selected_text(self.profile_connection.label())
+                    .show_ui(ui, |ui| {
+                        for saved in self.hub.connections() {
+                            if ui
+                                .selectable_label(
+                                    saved.same_provider(&self.profile_connection),
+                                    saved.label(),
+                                )
+                                .clicked()
+                            {
+                                self.profile_connection = saved;
+                            }
+                        }
+                    });
+                picker.response.labelled_by(label.id);
+                if self.editing.is_some() {
+                    let label = ui.label("Instructions (optional)");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.role)
+                            .desired_rows(5)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .labelled_by(label.id);
+                }
+                if self.editing.is_some()
+                    && self.profile_connection.backend == crate::providers::Backend::Local
+                {
+                    let label = ui.label("Local model");
                     ui.add(
                         egui::TextEdit::singleline(&mut self.model).desired_width(f32::INFINITY),
-                    );
+                    )
+                    .labelled_by(label.id);
                     ui.label(
                         RichText::new("Use a model installed in your local Ollama server.")
                             .small()
                             .color(MUTED),
                     );
                 }
-                if ui
-                    .add_enabled(
-                        !self.name.trim().is_empty()
-                            && !self.role.trim().is_empty()
-                            && !self.model.trim().is_empty(),
-                        egui::Button::new(if self.editing.is_some() {
-                            "Save changes"
-                        } else {
-                            "Create teammate"
-                        }),
-                    )
-                    .clicked()
-                {
+                let ready = !self.name.trim().is_empty() && !self.model.trim().is_empty();
+                if let Some(error) = &self.error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+                let submit = ui
+                    .horizontal(|ui| {
+                        let start = ui
+                            .add_enabled(
+                                ready,
+                                egui::Button::new(if self.editing.is_some() {
+                                    "Save changes"
+                                } else {
+                                    "Start chat"
+                                }),
+                            )
+                            .clicked();
+                        if ui.button("Cancel").clicked() {
+                            ui.close();
+                        }
+                        start
+                    })
+                    .inner;
+                if ready && (submit || enter) {
                     let result = if let Some(id) = self.editing {
                         self.hub
-                            .update(id, self.name.trim(), self.role.trim(), self.model.trim())
+                            .update(
+                                id,
+                                &self.name,
+                                &self.role,
+                                &self.model,
+                                &self.profile_connection,
+                            )
                             .map(|()| id)
                     } else {
-                        self.hub
-                            .add(self.name.trim(), self.role.trim(), self.model.trim())
+                        self.hub.add(
+                            &self.name,
+                            &self.role,
+                            &self.model,
+                            &self.profile_connection,
+                        )
                     };
                     match result {
                         Ok(id) => {
                             self.selected = Some(id);
+                            self.focus_composer = self.editing.is_none();
+                            self.preview = None;
                             self.name.clear();
                             self.role.clear();
                             created = true;
@@ -533,7 +639,10 @@ impl Desktop {
                     }
                 }
             });
-            self.creating = open && !created;
+            self.creating = !created && !modal.should_close();
+            if !self.creating {
+                self.error = None;
+            }
         }
         if let Some((name, text)) = &self.preview {
             let mut open = true;
@@ -552,7 +661,9 @@ impl Desktop {
                 self.preview = None;
             }
         }
-        if let Some(error) = &self.error {
+        if !self.creating
+            && let Some(error) = &self.error
+        {
             let mut open = true;
             egui::Window::new("Something needs attention")
                 .open(&mut open)
@@ -599,10 +710,9 @@ impl eframe::App for Desktop {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
-                    ui.heading("Create your first teammate");
-                    ui.label("Choose a name and what you want it to help with.");
-                    if ui.button("Create a teammate").clicked() {
-                        self.creating = true;
+                    ui.heading("Create your first agent");
+                    if ui.button("New agent").clicked() {
+                        self.new_agent();
                     }
                 });
             });
@@ -641,10 +751,8 @@ impl eframe::App for Desktop {
             self.settings
                 .get_or_insert_with(|| crate::settings::Settings::new(self.hub.connection()));
         }
-        if let Some(settings) = &mut self.settings
-            && !settings.show(ctx, &self.hub, open_settings)
-        {
-            self.settings = None;
+        if let Some(settings) = &mut self.settings {
+            settings.show(ctx, &self.hub, open_settings);
         }
         ctx.request_repaint_after(Duration::from_millis(
             if agents.iter().any(|agent| agent.busy) {

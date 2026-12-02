@@ -53,15 +53,39 @@ impl Backend {
     }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     pub backend: Backend,
     pub model: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub account: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub account_name: String,
 }
 
 impl Connection {
+    pub fn label(&self) -> String {
+        if self.backend == Backend::ChatGpt {
+            if !self.account_name.is_empty() {
+                return format!("ChatGPT · {}", self.account_name);
+            }
+            if !self.account.is_empty() {
+                let start = self
+                    .account
+                    .char_indices()
+                    .nth_back(7)
+                    .map_or(0, |(i, _)| i);
+                return format!("ChatGPT · …{}", &self.account[start..]);
+            }
+        }
+        self.backend.label().into()
+    }
+
+    pub fn same_provider(&self, other: &Self) -> bool {
+        self.backend == other.backend
+            && (self.backend != Backend::ChatGpt || self.account == other.account)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.backend == Backend::ChatGpt
             && (self.account.is_empty()
@@ -70,16 +94,21 @@ impl Connection {
         {
             return Err("Choose a ChatGPT account in Settings.".into());
         }
-        if !self.backend.is_native()
-            && self.backend != Backend::Local
-            && (self.model.is_empty()
-                || self.model.len() > 200
-                || self.model.contains(char::is_whitespace))
-        {
-            return Err("Enter a model identifier of up to 200 bytes without spaces.".into());
+        if !self.backend.is_native() && self.backend != Backend::Local {
+            validate_model(&self.model)?;
         }
         Ok(())
     }
+}
+
+pub fn validate_model(model: &str) -> Result<(), String> {
+    if model.is_empty()
+        || model.len() > 200
+        || model.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
+        return Err("Enter a model identifier of up to 200 bytes without spaces.".into());
+    }
+    Ok(())
 }
 
 pub struct Session {
@@ -92,7 +121,7 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn new(connection: Connection, local_model: &str, port: u16) -> Result<Self, String> {
+    pub fn new(connection: Connection, port: u16) -> Result<Self, String> {
         let backend = connection.backend;
         let key = backend.key_name().map(|_| keys::get(backend)).transpose()?;
         let endpoint = match backend {
@@ -103,11 +132,6 @@ impl Session {
             Backend::Claude | Backend::Grok | Backend::Google => {
                 return Err("This connection requires its provider’s agent client.".into());
             }
-        };
-        let model = if backend == Backend::Local {
-            local_model.into()
-        } else {
-            connection.model
         };
         let client = ureq::Agent::new_with_config(
             ureq::Agent::config_builder()
@@ -124,7 +148,7 @@ impl Session {
             key,
             account: connection.account,
             endpoint,
-            model,
+            model: connection.model,
         })
     }
 
@@ -153,7 +177,7 @@ impl Session {
             let hint = match status.as_u16() {
                 401 | 403 => "Check your key or sign in to Ollama, then check model access.",
                 402 | 429 => "Check your provider’s billing, usage limit, and available balance.",
-                404 => "Check the model identifier in Settings or the teammate profile.",
+                404 => "Choose an available model below the message box.",
                 _ => "Check that the model is available and supports tools.",
             };
             return Err(format!(

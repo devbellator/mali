@@ -275,6 +275,12 @@ pub fn accounts() -> Result<Vec<Account>, String> {
         .collect())
 }
 
+pub fn authorize_accounts() -> Result<Vec<Account>, String> {
+    #[cfg(target_os = "macos")]
+    crate::keys::mac::authorize(STORE)?;
+    accounts()
+}
+
 fn client(timeout: u64) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()

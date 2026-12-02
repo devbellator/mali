@@ -140,8 +140,13 @@ fn live_agent_saves_its_desktop_notebook() {
         .parse()
         .unwrap();
     let hub = Hub::open(desktops.dir.path().into(), model.clone(), port).unwrap();
-    hub.add("Writer", "Maintain project notes on your desktop.", &model)
-        .unwrap();
+    hub.add(
+        "Writer",
+        "Maintain project notes on your desktop.",
+        &model,
+        &hub.connection(),
+    )
+    .unwrap();
     hub.computer(1).start().unwrap();
     hub.send(1,"On your Linux desktop, put the text 'Meeting at noon' into the open Notebook.txt and save it. Use the window title to check the editor.").unwrap();
     hub.wait_for_tasks();

@@ -4,7 +4,7 @@ Mali 0.5 runs the agents and their Linux desktops on the Mac. This design moves 
 
 ## How Grok Bot assigns computers
 
-xAI describes one persistent Firecracker microVM per user. Your personal Bots share its files, browser sessions and accounts. Grok Bot can also delegate coding tasks to Cloud Agents that run on separate computers. [Grok Bot team architecture](https://docs.x.ai/grok-bot/teams-and-enterprises)
+xAI describes one persistent Firecracker microVM per user. Your personal Bots share its files, browser sessions and accounts. A Team Bot uses its own computer in shared conversations such as Slack channels and group chats. In a private chat it usually uses the member’s computer. Grok Bot can also delegate coding tasks to Cloud Agents that run on separate computers. [Grok Bot team architecture](https://docs.x.ai/grok-bot/teams-and-enterprises)
 
 ## First hosted version
 

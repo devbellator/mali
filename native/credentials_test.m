@@ -63,6 +63,7 @@ int main(void) {
         expectInteraction = YES;
         assert(qs_authorize_key("test", &value) == errSecSuccess);
         qs_free_key(value);
+        assert(qs_authorize_store_key("test", "authorized") == errSecSuccess);
         Boolean restored = true;
         assert(SecKeychainGetUserInteractionAllowed(&restored) == errSecSuccess && !restored);
         assert(SecKeychainSetUserInteractionAllowed(true) == errSecSuccess);

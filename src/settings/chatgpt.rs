@@ -6,8 +6,10 @@ use std::time::Duration;
 
 enum Update {
     Accounts(Vec<Account>),
+    Recovered(chatgpt::RecoveredAccounts),
     SignIn(SignIn),
     Models(Vec<Model>),
+    SavedSignIn(Account),
 }
 
 #[derive(Default)]
@@ -17,7 +19,16 @@ pub(super) struct ChatSettings {
     loaded: bool,
     waiting: Option<Receiver<Result<Update, String>>>,
     sign_in: Option<SignIn>,
+    pending_save: Option<chatgpt::PendingSignIn>,
     message: String,
+}
+
+impl Drop for ChatSettings {
+    fn drop(&mut self) {
+        if let Some(pending) = &self.pending_save {
+            pending.cancel();
+        }
+    }
 }
 
 impl ChatSettings {
@@ -54,6 +65,7 @@ impl ChatSettings {
     pub(super) fn ready(&self, draft: &Connection) -> bool {
         self.waiting.is_none()
             && self.sign_in.is_none()
+            && self.pending_save.is_none()
             && self
                 .chosen(draft)
                 .is_some_and(|a| a.signed_in && a.plan_enabled)
@@ -75,10 +87,9 @@ impl ChatSettings {
         if let Some(result) = self.sign_in.as_mut().and_then(SignIn::poll) {
             self.sign_in = None;
             match result {
-                Ok(account) => {
-                    draft.account = account.client_id;
-                    draft.model.clear();
-                    self.reload();
+                Ok(pending) => {
+                    self.pending_save = Some(pending.clone());
+                    self.start(move || pending.save(false).map(Update::SavedSignIn));
                 }
                 Err(error) => self.message = error,
             }
@@ -90,6 +101,20 @@ impl ChatSettings {
             Err(TryRecvError::Disconnected) => Err("The connection stopped. Try again.".into()),
         };
         self.waiting = None;
+        let mut recovery_warning = None;
+        let update = match update {
+            Ok(Update::Recovered(recovered)) => {
+                recovery_warning = recovered.warning;
+                if let Some(selected) = recovered.selected_client_id
+                    && draft.account != selected
+                {
+                    draft.account = selected;
+                    draft.model.clear();
+                }
+                Ok(Update::Accounts(recovered.accounts))
+            }
+            update => update,
+        };
         match update {
             Ok(Update::Accounts(accounts)) => {
                 self.accounts = accounts;
@@ -103,12 +128,21 @@ impl ChatSettings {
                         .unwrap_or_default();
                     draft.model.clear();
                 }
-                if self
+                if let Some(warning) = recovery_warning {
+                    self.message = warning;
+                } else if self
                     .chosen(draft)
                     .is_some_and(|a| a.signed_in && a.plan_enabled)
                 {
                     self.catalog(draft.account.clone());
                 }
+            }
+            Ok(Update::Recovered(_)) => unreachable!("recovery is normalized above"),
+            Ok(Update::SavedSignIn(account)) => {
+                self.pending_save = None;
+                draft.account = account.client_id;
+                draft.model.clear();
+                self.reload();
             }
             Ok(Update::SignIn(sign_in)) => {
                 ctx.open_url(egui::OpenUrl::new_tab(&sign_in.authorization_url));
@@ -139,7 +173,7 @@ impl ChatSettings {
                 let cancel = ui
                     .horizontal(|ui| {
                         ui.hyperlink_to("Open sign-in page", &flow.authorization_url);
-                        ui.button("Cancel").clicked()
+                        ui.button("Cancel sign-in").clicked()
                     })
                     .inner;
                 if cancel {
@@ -150,7 +184,36 @@ impl ChatSettings {
             }
             return;
         }
-        ui.label("Use an eligible ChatGPT plan. Your browser will ask what Mali can access.");
+        if let Some(pending) = self.pending_save.as_ref() {
+            ui.label("Your browser sign-in succeeded. Unlock Keychain to save it in Mali.");
+            if !self.message.is_empty() {
+                #[cfg(target_os = "macos")]
+                let blocked = crate::keys::mac::needs_authorization(&self.message);
+                #[cfg(not(target_os = "macos"))]
+                let blocked = false;
+                if !blocked {
+                    ui.label(&self.message);
+                }
+            }
+            if ui.button("Unlock to save ChatGPT sign-in").clicked() {
+                let pending = pending.clone();
+                self.start(move || pending.save(true).map(Update::SavedSignIn));
+            }
+            if ui.button("Cancel sign-in").clicked() {
+                if let Some(pending) = self.pending_save.take() {
+                    pending.cancel();
+                }
+                self.message.clear();
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        let recovery = crate::keys::mac::needs_authorization(&self.message);
+        #[cfg(not(target_os = "macos"))]
+        let recovery = false;
+        if !recovery {
+            ui.label("Use an eligible ChatGPT plan. Your browser will ask what Mali can access.");
+        }
         if !self.accounts.is_empty() {
             let previous = draft.account.clone();
             let label = |account: &Account| {
@@ -186,7 +249,7 @@ impl ChatSettings {
                 return;
             }
         }
-        if let Some(account) = self.chosen(draft) {
+        if !recovery && let Some(account) = self.chosen(draft) {
             let id = account.client_id.clone();
             let connected = account.signed_in;
             if connected && account.plan_enabled {
@@ -231,25 +294,32 @@ impl ChatSettings {
                 });
             }
         }
+
         let button = if self.accounts.is_empty() {
             "Sign in with ChatGPT"
         } else {
             "Add another account"
         };
-        if ui.button(button).clicked() {
+        if !recovery && ui.button(button).clicked() {
             self.start(|| chatgpt::begin_sign_in(None).map(Update::SignIn));
         }
         if !self.message.is_empty() {
-            ui.label(&self.message);
+            if !recovery {
+                ui.label(&self.message);
+            }
             #[cfg(target_os = "macos")]
             if crate::keys::mac::needs_authorization(&self.message) {
-                ui.weak("In the macOS prompt, Always Allow trusts this copy of Mali. Allow grants one read.");
-                if ui.button("Authorize saved credential").clicked() {
-                    self.start(|| chatgpt::authorize_accounts().map(Update::Accounts));
+                ui.label("Unlock your saved ChatGPT account to load its models.");
+                if ui.button("Unlock saved ChatGPT account").clicked() {
+                    let selected = (!draft.account.is_empty()).then(|| draft.account.clone());
+                    self.start(move || {
+                        chatgpt::authorize_accounts(selected).map(Update::Recovered)
+                    });
                 }
             }
             if ui.small_button("Reload accounts").clicked() {
-                self.reload();
+                self.models.clear();
+                self.start(|| chatgpt::reload_accounts().map(Update::Accounts));
             }
         }
     }
@@ -261,22 +331,76 @@ mod tests {
     use crate::{providers::Backend, settings::Settings, team::Hub};
 
     #[test]
+    fn recovered_selection_is_the_account_saved_and_connected_to_the_agent() {
+        for original in ["", "stale-account"] {
+            let directory = tempfile::tempdir().unwrap();
+            let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
+            let mut settings = Settings::new(hub.connection());
+            settings.form.draft.backend = Backend::ChatGpt;
+            settings.form.draft.account = original.into();
+            settings.form.draft.model = "stale-model".into();
+            let (tx, rx) = mpsc::channel();
+            settings.form.chat.waiting = Some(rx);
+            tx.send(Ok(Update::Recovered(chatgpt::RecoveredAccounts {
+                selected_client_id: Some("usable".into()),
+                accounts: ["expired", "usable"]
+                    .into_iter()
+                    .map(|id| Account {
+                        client_id: id.into(),
+                        subject: format!("subject-{id}"),
+                        email: format!("{id}@example.test"),
+                        signed_in: true,
+                        plan_enabled: true,
+                    })
+                    .collect(),
+                warning: Some("Catalog temporarily unavailable".into()),
+            })))
+            .unwrap();
+            let ctx = egui::Context::default();
+            settings.form.chat.poll(&ctx, &mut settings.form.draft);
+            assert_eq!(settings.form.draft.account, "usable");
+            assert!(settings.form.draft.model.is_empty());
+            let (tx, rx) = mpsc::channel();
+            settings.form.chat.waiting = Some(rx);
+            tx.send(Ok(Update::Models(vec![Model {
+                slug: "available-model".into(),
+                display_name: "Available".into(),
+            }])))
+            .unwrap();
+            settings.form.chat.poll(&ctx, &mut settings.form.draft);
+            let validated = settings.form.validated().unwrap();
+            assert_eq!(validated.account, "usable");
+            assert_eq!(validated.account_name, "usable@example.test");
+            settings.save(&hub).unwrap();
+            assert_eq!(hub.connection().account, "usable");
+            let agent = hub
+                .add("Test agent", "", "available-model", &hub.connection())
+                .unwrap();
+            hub.connect_subscription(agent, validated).unwrap();
+            let agents = hub.snapshot();
+            let connected = hub.agent_connection(agents.iter().find(|a| a.id == agent).unwrap());
+            assert_eq!(connected.account, "usable");
+            assert_eq!(connected.model, "available-model");
+        }
+    }
+
+    #[test]
     fn closing_during_catalog_load_saves_when_background_result_arrives() {
         let directory = tempfile::tempdir().unwrap();
         let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
         let mut settings = Settings::new(hub.connection());
-        settings.draft.backend = Backend::ChatGpt;
-        settings.draft.account = "test-account".into();
-        settings.chat.accounts = vec![Account {
+        settings.form.draft.backend = Backend::ChatGpt;
+        settings.form.draft.account = "test-account".into();
+        settings.form.chat.accounts = vec![Account {
             client_id: "test-account".into(),
             subject: "test-user".into(),
             email: String::new(),
             signed_in: true,
             plan_enabled: true,
         }];
-        settings.chat.loaded = true;
+        settings.form.chat.loaded = true;
         let (tx, rx) = mpsc::channel();
-        settings.chat.waiting = Some(rx);
+        settings.form.chat.waiting = Some(rx);
         settings.close(&hub);
         assert!(!settings.open);
         assert!(hub.connection().backend == Backend::Local);
@@ -297,10 +421,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
         let mut settings = Settings::new(hub.connection());
-        settings.draft.backend = Backend::ChatGpt;
+        settings.form.draft.backend = Backend::ChatGpt;
         let (tx, rx) = mpsc::channel();
-        settings.chat.waiting = Some(rx);
-        settings.chat.loaded = true;
+        settings.form.chat.waiting = Some(rx);
+        settings.form.chat.loaded = true;
         settings.close(&hub);
         tx.send(Err("Account unavailable".into())).unwrap();
         let ctx = egui::Context::default();
@@ -308,8 +432,8 @@ mod tests {
             settings.show(ctx, &hub, false)
         });
         assert!(!settings.open);
-        assert!(settings.message.contains("not saved"));
-        assert_eq!(settings.chat.message, "Account unavailable");
+        assert!(settings.form.message.contains("not saved"));
+        assert_eq!(settings.form.chat.message, "Account unavailable");
         assert!(hub.connection().backend == Backend::Local);
     }
 
@@ -326,8 +450,8 @@ mod tests {
         hub.save_connection(connection.clone(), || Ok(())).unwrap();
         let mut settings = Settings::new(connection.clone());
         let (tx, rx) = mpsc::channel();
-        settings.chat.waiting = Some(rx);
-        settings.chat.loaded = true;
+        settings.form.chat.waiting = Some(rx);
+        settings.form.chat.loaded = true;
         settings.close(&hub);
         assert!(!settings.open);
         tx.send(Err("Additional sign-in expired".into())).unwrap();
@@ -336,7 +460,7 @@ mod tests {
             settings.show(ctx, &hub, false)
         });
         assert!(!settings.open);
-        assert!(settings.message.contains("Additional sign-in expired"));
+        assert!(settings.form.message.contains("Additional sign-in expired"));
         assert!(hub.connection() == connection);
     }
 
@@ -358,6 +482,39 @@ mod tests {
         .unwrap();
         chat.poll(&egui::Context::default(), &mut draft);
         assert_eq!(draft.model, "existing-model");
+    }
+
+    #[test]
+    fn recovery_keeps_other_accounts_available_when_selected_refresh_is_unavailable() {
+        let mut chat = ChatSettings::default();
+        let mut draft = Connection {
+            backend: Backend::ChatGpt,
+            account: "selected-account".into(),
+            ..Connection::default()
+        };
+        let accounts = ["selected-account", "other-account"]
+            .into_iter()
+            .map(|id| Account {
+                client_id: id.into(),
+                subject: "test-user".into(),
+                email: String::new(),
+                signed_in: true,
+                plan_enabled: true,
+            })
+            .collect();
+        let (tx, rx) = mpsc::channel();
+        chat.waiting = Some(rx);
+        tx.send(Ok(Update::Recovered(chatgpt::RecoveredAccounts {
+            accounts,
+            selected_client_id: Some("selected-account".into()),
+            warning: Some("Cannot refresh ChatGPT right now.".into()),
+        })))
+        .unwrap();
+        chat.poll(&egui::Context::default(), &mut draft);
+        assert_eq!(chat.accounts.len(), 2);
+        assert_eq!(draft.account, "selected-account");
+        assert_eq!(chat.message, "Cannot refresh ChatGPT right now.");
+        assert!(chat.waiting.is_none());
     }
 
     #[test]

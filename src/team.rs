@@ -288,6 +288,15 @@ impl Hub {
                 .collect(),
             current: connection,
         };
+        self.write_connections(&mut stored, next, prepare)
+    }
+
+    fn write_connections(
+        &self,
+        stored: &mut Connections,
+        next: Connections,
+        prepare: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let mut file = NamedTempFile::new_in(&self.shared.root).map_err(err)?;
         serde_json::to_writer(&mut file, &next).map_err(err)?;
         file.as_file().sync_all().map_err(err)?;
@@ -371,6 +380,39 @@ impl Hub {
                 return Err("Wait for this task to finish before changing its connection.".into());
             }
             agent.connection = Some(self.saved_connection(connection)?);
+            Ok(())
+        })
+    }
+
+    pub fn connect_subscription(&self, id: u64, connection: Connection) -> Result<()> {
+        connection.validate()?;
+        if !Backend::SUBSCRIPTIONS.contains(&connection.backend) {
+            return Err("Choose a subscription for this chat.".into());
+        }
+        self.change(|agents| {
+            let agent = find_mut(agents, id)?;
+            if agent.busy {
+                return Err("Wait for this task to finish before changing its connection.".into());
+            }
+            let mut stored = self.shared.connection.lock().unwrap();
+            if let Some(saved) = stored.find(&connection) {
+                agent
+                    .model_overrides
+                    .retain(|entry| !entry.same_provider(saved));
+                if saved.model != connection.model {
+                    agent.model_overrides.push(connection.clone());
+                }
+                agent.connection = Some(saved.clone());
+            } else {
+                let mut others = stored.others.clone();
+                others.push(connection.clone());
+                let next = Connections {
+                    current: stored.current.clone(),
+                    others,
+                };
+                self.write_connections(&mut stored, next, || Ok(()))?;
+                agent.connection = Some(connection);
+            }
             Ok(())
         })
     }

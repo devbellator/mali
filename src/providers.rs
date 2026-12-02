@@ -18,6 +18,18 @@ pub enum Backend {
 }
 
 impl Backend {
+    pub const SUBSCRIPTIONS: &'static [Self] = &[
+        #[cfg(target_os = "macos")]
+        Self::ChatGpt,
+        #[cfg(unix)]
+        Self::Claude,
+        #[cfg(unix)]
+        Self::Grok,
+        #[cfg(unix)]
+        Self::Google,
+        Self::OllamaAccount,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Local => "Ollama on this device",
@@ -64,6 +76,14 @@ pub struct Connection {
 }
 
 impl Connection {
+    pub fn for_backend(backend: Backend) -> Self {
+        Self {
+            backend,
+            model: backend.default_model().into(),
+            ..Self::default()
+        }
+    }
+
     pub fn label(&self) -> String {
         if self.backend == Backend::ChatGpt {
             if !self.account_name.is_empty() {

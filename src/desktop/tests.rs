@@ -52,6 +52,77 @@ fn button(tree: &TreeUpdate, label: &str) -> NodeId {
 }
 
 #[test]
+fn connect_a_subscription_from_a_local_only_chat() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = Hub::open(directory.path().into(), "local".into(), 11434).unwrap();
+    let local = hub.connection();
+    let writer = hub.add("Writer", "", "local", &local).unwrap();
+    hub.add("Editor", "", "local", &local).unwrap();
+    let mut app = Desktop::new(hub);
+    app.selected = Some(writer);
+    app.drafts.insert(writer, "Unsent draft".into());
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    app.style(&ctx);
+    let chat = frame(&mut app, &ctx, vec![]);
+    let picker = chat
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Chat subscription or connection"))
+        .unwrap()
+        .0;
+    frame(&mut app, &ctx, vec![click(picker)]);
+    let choices = frame(&mut app, &ctx, vec![]);
+    #[cfg(target_os = "macos")]
+    button(&choices, "Connect ChatGPT…");
+    #[cfg(unix)]
+    for label in [
+        "Connect Claude Code…",
+        "Connect Grok…",
+        "Connect Google Antigravity…",
+    ] {
+        button(&choices, label);
+    }
+    frame(
+        &mut app,
+        &ctx,
+        vec![click(button(&choices, "Connect Ollama account…"))],
+    );
+    let setup = frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![click(button(&setup, "Cancel"))]);
+    frame(&mut app, &ctx, vec![]);
+    assert_eq!(app.hub.connections().len(), 1);
+    assert!(app.hub.agent_connection(&app.hub.snapshot()[0]) == local);
+    frame(&mut app, &ctx, vec![click(picker)]);
+    let choices = frame(&mut app, &ctx, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        vec![click(button(&choices, "Connect Ollama account…"))],
+    );
+    let setup = frame(&mut app, &ctx, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        vec![click(button(&setup, "Use in this chat"))],
+    );
+    let chat = frame(&mut app, &ctx, vec![]);
+    assert!(
+        chat.nodes
+            .iter()
+            .any(|(id, n)| *id == picker && n.value() == Some("Ollama account"))
+    );
+    assert_eq!(app.drafts[&writer], "Unsent draft");
+    drop(app);
+    let reopened = Hub::open(directory.path().into(), "local".into(), 11434).unwrap();
+    assert_eq!(reopened.connections().len(), 2);
+    let agents = reopened.snapshot();
+    assert!(reopened.agent_connection(&agents[0]).backend == Backend::OllamaAccount);
+    assert!(reopened.agent_connection(&agents[1]) == local);
+    assert!(reopened.connection() == local);
+}
+
+#[test]
 fn create_from_a_saved_subscription_and_change_its_model_with_accessible_controls() {
     let directory = tempfile::tempdir().unwrap();
     let hub = Hub::open(directory.path().into(), "local".into(), 11434).unwrap();

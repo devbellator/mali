@@ -50,12 +50,12 @@ static int readKey(const char *account, char **value, BOOL authorize) {
 int qs_read_key(const char *account, char **value) { return readKey(account, value, NO); }
 int qs_authorize_key(const char *account, char **value) { return readKey(account, value, YES); }
 
-int qs_store_key(const char *account, const char *value) {
+static int storeKey(const char *account, const char *value, BOOL authorize) {
     @autoreleasepool {
         NSMutableDictionary *query = lookup(account);
         NSData *data = [[NSString stringWithUTF8String:value] dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *change = @{(__bridge id)kSecValueData: data};
-        return withInteraction(NO, ^{
+        return withInteraction(authorize, ^{
             OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)change);
             if (status != errSecItemNotFound) return status;
             [query addEntriesFromDictionary:change];
@@ -64,6 +64,9 @@ int qs_store_key(const char *account, const char *value) {
         });
     }
 }
+
+int qs_store_key(const char *account, const char *value) { return storeKey(account, value, NO); }
+int qs_authorize_store_key(const char *account, const char *value) { return storeKey(account, value, YES); }
 
 int qs_remove_key(const char *account) {
     @autoreleasepool {

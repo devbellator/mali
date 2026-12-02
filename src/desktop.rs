@@ -2,7 +2,7 @@ mod model_picker;
 #[cfg(test)]
 mod tests;
 
-use crate::providers::Connection;
+use crate::providers::{Backend, Connection};
 use crate::team::{Agent, EntryKind, Hub};
 use eframe::egui::{self, Color32, RichText};
 use model_picker::ModelPicker;
@@ -33,6 +33,7 @@ pub struct Desktop {
     preview: Option<(String, String)>,
     styled: bool,
     settings: Option<crate::settings::Settings>,
+    chat_subscription: Option<crate::settings::ChatSubscription>,
     computer: Option<crate::computer_view::ComputerView>,
 }
 
@@ -58,6 +59,7 @@ impl Desktop {
             preview: None,
             styled: false,
             settings: None,
+            chat_subscription: None,
             computer: None,
         }
     }
@@ -295,11 +297,12 @@ impl Desktop {
             .truncate()
             .selected_text(&provider)
             .show_ui(ui, |ui| {
-                for saved in self.hub.connections() {
-                    let active = current.same_provider(&saved);
+                let connections = self.hub.connections();
+                for saved in &connections {
+                    let active = current.same_provider(saved);
                     if ui.selectable_label(active, saved.label()).clicked() {
                         if !active {
-                            match self.hub.set_agent_connection(agent.id, &saved) {
+                            match self.hub.set_agent_connection(agent.id, saved) {
                                 Ok(()) => self.focus_composer = true,
                                 Err(error) => self.error = Some(error),
                             }
@@ -308,6 +311,21 @@ impl Desktop {
                     }
                 }
                 ui.separator();
+                for &backend in Backend::SUBSCRIPTIONS {
+                    let registered = connections.iter().any(|saved| saved.backend == backend);
+                    let label = if !registered {
+                        format!("Connect {}…", backend.label())
+                    } else if backend == Backend::ChatGpt {
+                        "Choose ChatGPT account…".into()
+                    } else {
+                        continue;
+                    };
+                    if ui.button(label).clicked() {
+                        self.chat_subscription =
+                            Some(crate::settings::ChatSubscription::new(agent, backend));
+                        ui.close();
+                    }
+                }
                 manage = ui.button("Manage connections…").clicked();
                 if manage {
                     ui.close();
@@ -578,6 +596,12 @@ impl Desktop {
         }
         if let Some(settings) = &mut self.settings {
             settings.show(ctx, &self.hub, open);
+        }
+        if let Some(setup) = &mut self.chat_subscription
+            && !setup.show(ctx, &self.hub)
+        {
+            self.chat_subscription = None;
+            self.focus_composer = true;
         }
     }
 

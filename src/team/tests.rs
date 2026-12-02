@@ -164,6 +164,65 @@ fn existing_workspace_defaults_to_local_and_saves_only_valid_connection_settings
 
 mod computers;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn chat_subscription_keeps_the_account_and_selected_model_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path());
+    let account = Connection {
+        account: "test-account".into(),
+        account_name: "Work".into(),
+        model: "shared-model".into(),
+        ..Connection::for_backend(Backend::ChatGpt)
+    };
+    hub.connect_subscription(1, account.clone()).unwrap();
+    let custom = Connection {
+        model: "my-model".into(),
+        ..account.clone()
+    };
+    hub.connect_subscription(2, custom).unwrap();
+    let third = hub.add("Third", "", "model", &account).unwrap();
+    drop(hub);
+    let hub = open(dir.path());
+    let team = hub.snapshot();
+    for agent in team.iter() {
+        assert!(hub.agent_connection(agent) == account);
+    }
+    assert_eq!(team[0].model_for(&account), "shared-model");
+    assert_eq!(team[1].model_for(&account), "my-model");
+    assert_eq!(
+        team.iter()
+            .find(|a| a.id == third)
+            .unwrap()
+            .model_for(&account),
+        "shared-model"
+    );
+    assert_eq!(hub.connections().len(), 2);
+    assert!(hub.connection().backend == Backend::Local);
+}
+
+#[test]
+fn failed_chat_binding_can_retry_without_duplicating_or_changing_the_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = open(dir.path());
+    let subscription = Connection::for_backend(Backend::OllamaAccount);
+    hub.begin(2, "active task", None).unwrap();
+    assert!(hub.connect_subscription(2, subscription.clone()).is_err());
+    assert_eq!(hub.connections().len(), 1);
+    let team = dir.path().join("team.json");
+    let original = dir.path().join("previous-team.json");
+    fs::rename(&team, &original).unwrap();
+    fs::create_dir(&team).unwrap();
+    assert!(hub.connect_subscription(1, subscription.clone()).is_err());
+    assert!(hub.agent_connection(&hub.snapshot()[0]).backend == Backend::Local);
+    fs::remove_dir(&team).unwrap();
+    fs::rename(&original, &team).unwrap();
+    hub.connect_subscription(1, subscription.clone()).unwrap();
+    assert_eq!(hub.connections().len(), 2);
+    assert!(hub.agent_connection(&hub.snapshot()[0]) == subscription);
+    assert!(hub.connection().backend == Backend::Local);
+}
+
 #[test]
 fn chat_models_follow_the_agent_and_account_across_restarts() {
     let dir = tempfile::tempdir().unwrap();

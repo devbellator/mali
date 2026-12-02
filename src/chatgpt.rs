@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -23,11 +24,171 @@ const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 const STORE: &str = "MALI_CHATGPT_ACCOUNTS";
 static CREDENTIALS: Mutex<()> = Mutex::new(());
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+static REFRESH_REQUIRED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+struct Session {
+    revision: Vec<u8>,
+    accounts: Vec<Account>,
+    host_id: String,
+    identity_hints: HashMap<String, String>,
+    access: HashMap<String, AccessToken>,
+}
+
+struct AccessToken {
+    value: String,
+    expires_at: u64,
+}
+
+impl Session {
+    fn access_token(&self, client_id: &str, deadline: u64) -> Option<String> {
+        self.access
+            .get(client_id)
+            .filter(|access| access.expires_at > deadline)
+            .map(|access| access.value.clone())
+    }
+}
+
+fn forget_access(client_id: &str, rejected: &str) -> Result<(), String> {
+    let mut refresh = REFRESH_REQUIRED
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?;
+    if let Some(session) = SESSION
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?
+        .as_mut()
+    {
+        if session
+            .access
+            .get(client_id)
+            .is_some_and(|access| access.value != rejected)
+        {
+            return Ok(());
+        }
+        session.access.remove(client_id);
+    }
+    refresh.insert(client_id.into());
+    Ok(())
+}
+
+fn clear_refresh_required(client_id: &str) -> Result<(), String> {
+    REFRESH_REQUIRED
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?
+        .remove(client_id);
+    Ok(())
+}
 
 struct CredentialGuard<'a> {
     #[cfg(target_os = "macos")]
     _file: CredentialFileLock,
     _local: std::sync::MutexGuard<'a, ()>,
+}
+
+impl CredentialGuard<'_> {
+    fn revision(&self) -> Result<Vec<u8>, String> {
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut file = &self._file.0;
+            file.seek(SeekFrom::Start(0))
+                .map_err(|_| "Cannot inspect the ChatGPT session revision.")?;
+            let mut revision = Vec::new();
+            file.take(64)
+                .read_to_end(&mut revision)
+                .map_err(|_| "Cannot inspect the ChatGPT session revision.")?;
+            Ok(revision)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Ok(Vec::new())
+    }
+
+    fn invalidate_sessions(&self) -> Result<(), String> {
+        clear_session()?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::io::{Seek, SeekFrom};
+            let mut revision = [0u8; 32];
+            getrandom::fill(&mut revision)
+                .map_err(|_| "Cannot create a ChatGPT session revision.")?;
+            let mut file = &self._file.0;
+            file.seek(SeekFrom::Start(0))
+                .and_then(|_| file.write_all(&revision))
+                .and_then(|_| file.set_len(revision.len() as u64))
+                .and_then(|_| file.sync_all())
+                .map_err(|_| "Cannot update the ChatGPT session revision.")?;
+        }
+        Ok(())
+    }
+
+    fn remember(&self, vault: &Vault) -> Result<(), String> {
+        let revision = self.revision()?;
+        let rejected = REFRESH_REQUIRED
+            .lock()
+            .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?;
+        let access = vault
+            .registrations
+            .iter()
+            .filter(|record| !rejected.contains(&record.account.client_id))
+            .filter_map(|record| {
+                let tokens = record.tokens.as_ref().filter(|tokens| has_plan(tokens))?;
+                Some((
+                    record.account.client_id.clone(),
+                    AccessToken {
+                        value: tokens.access_token.clone(),
+                        expires_at: tokens.expires_at,
+                    },
+                ))
+            })
+            .collect();
+        *SESSION
+            .lock()
+            .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")? = Some(Session {
+            revision,
+            host_id: vault.host_id.clone(),
+            identity_hints: vault
+                .registrations
+                .iter()
+                .filter_map(|record| {
+                    record
+                        .tokens
+                        .as_ref()
+                        .map(|tokens| (record.account.client_id.clone(), tokens.id_token.clone()))
+                })
+                .collect(),
+            accounts: vault
+                .registrations
+                .iter()
+                .map(|record| record.account.clone())
+                .collect(),
+            access,
+        });
+        Ok(())
+    }
+}
+
+fn clear_session() -> Result<(), String> {
+    *SESSION
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")? = None;
+    Ok(())
+}
+
+fn session_value<T>(
+    guard: &CredentialGuard<'_>,
+    read: impl FnOnce(&Session) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let revision = guard.revision()?;
+    let mut session = SESSION
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?;
+    if session
+        .as_ref()
+        .is_some_and(|session| session.revision != revision)
+    {
+        *session = None;
+    }
+    Ok(session.as_ref().and_then(read))
 }
 
 #[cfg(target_os = "macos")]
@@ -190,7 +351,7 @@ struct Identity {
 pub struct SignIn {
     pub authorization_url: String,
     cancel: Arc<AtomicBool>,
-    receiver: mpsc::Receiver<Result<Account, String>>,
+    receiver: mpsc::Receiver<Result<PendingSignIn, String>>,
     finished: bool,
 }
 
@@ -199,7 +360,7 @@ impl SignIn {
         self.cancel.store(true, Ordering::Release);
     }
 
-    pub fn poll(&mut self) -> Option<Result<Account, String>> {
+    pub fn poll(&mut self) -> Option<Result<PendingSignIn, String>> {
         if self.finished {
             return None;
         }
@@ -251,34 +412,142 @@ fn load() -> Result<Vault, String> {
     Err("ChatGPT sign-in currently requires macOS Keychain.".into())
 }
 
-fn save(vault: &Vault) -> Result<(), String> {
+fn save(vault: &Vault, guard: &CredentialGuard<'_>, authorize: bool) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        crate::keys::mac::store_secret(
-            STORE,
-            &serde_json::to_string(vault).map_err(|_| "Cannot save ChatGPT accounts.")?,
-        )
+        let value = serde_json::to_string(vault).map_err(|_| "Cannot save ChatGPT accounts.")?;
+        guard.invalidate_sessions()?;
+        if authorize {
+            crate::keys::mac::store_authorized_secret(STORE, &value)?;
+        } else {
+            crate::keys::mac::store_secret(STORE, &value)?;
+        }
+        guard.remember(vault)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = vault;
+        let _ = (vault, guard, authorize);
         Err("ChatGPT sign-in currently requires macOS Keychain.".into())
     }
 }
 
 pub fn accounts() -> Result<Vec<Account>, String> {
-    let _guard = credentials_lock()?;
-    Ok(load()?
+    let guard = credentials_lock()?;
+    if let Some(accounts) = session_value(&guard, |session| Some(session.accounts.clone()))? {
+        return Ok(accounts);
+    }
+    let vault = load()?;
+    guard.remember(&vault)?;
+    Ok(vault.registrations.into_iter().map(|r| r.account).collect())
+}
+
+pub fn reload_accounts() -> Result<Vec<Account>, String> {
+    let guard = credentials_lock()?;
+    if let Some(accounts) = session_value(&guard, |session| Some(session.accounts.clone()))? {
+        return Ok(accounts);
+    }
+    #[cfg(target_os = "macos")]
+    let vault: Vault = crate::keys::mac::retry(STORE)?
+        .map(|value| {
+            serde_json::from_str(&value)
+                .map_err(|_| "Cannot read saved ChatGPT accounts from Keychain.")
+        })
+        .transpose()?
+        .unwrap_or_default();
+    #[cfg(not(target_os = "macos"))]
+    let vault = load()?;
+    guard.remember(&vault)?;
+    Ok(vault
         .registrations
         .into_iter()
-        .map(|r| r.account)
+        .map(|record| record.account)
         .collect())
 }
 
-pub fn authorize_accounts() -> Result<Vec<Account>, String> {
+fn load_authorized() -> Result<Vault, String> {
     #[cfg(target_os = "macos")]
-    crate::keys::mac::authorize(STORE)?;
-    accounts()
+    {
+        crate::keys::mac::authorize(STORE)?
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .map_err(|_| "Cannot read saved ChatGPT accounts from Keychain.".into())
+            })
+            .transpose()
+            .map(Option::unwrap_or_default)
+    }
+    #[cfg(not(target_os = "macos"))]
+    load()
+}
+
+fn selected_registration(vault: &Vault, selected: Option<&str>, deadline: u64) -> Option<usize> {
+    selected
+        .and_then(|id| {
+            vault
+                .registrations
+                .iter()
+                .position(|record| record.account.client_id == id)
+        })
+        .or_else(|| {
+            vault.registrations.iter().position(|record| {
+                record
+                    .tokens
+                    .as_ref()
+                    .is_some_and(|tokens| has_plan(tokens) && tokens.expires_at > deadline)
+            })
+        })
+        .or_else(|| {
+            vault
+                .registrations
+                .iter()
+                .position(|record| record.account.signed_in && record.account.plan_enabled)
+        })
+        .or_else(|| (!vault.registrations.is_empty()).then_some(0))
+}
+
+pub struct RecoveredAccounts {
+    pub selected_client_id: Option<String>,
+    pub accounts: Vec<Account>,
+    pub warning: Option<String>,
+}
+
+pub fn authorize_accounts(selected_client_id: Option<String>) -> Result<RecoveredAccounts, String> {
+    let guard = credentials_lock()?;
+    clear_session()?;
+    let mut vault = load_authorized()?;
+    let mut changed = vault.prepare_host_id()?;
+    let selected = selected_registration(
+        &vault,
+        selected_client_id.as_deref(),
+        now()?.saturating_add(60),
+    );
+    let mut warning = None;
+    if let Some(index) = selected {
+        let record = &mut vault.registrations[index];
+        if record.tokens.as_ref().is_some_and(has_plan) {
+            match refresh_registration(record) {
+                Ok(true) => {
+                    changed = true;
+                    clear_refresh_required(&vault.registrations[index].account.client_id)?;
+                }
+                Ok(false) => {}
+                Err(error) => warning = Some(error),
+            }
+        }
+    }
+    if changed {
+        save(&vault, &guard, true)?;
+    }
+    guard.remember(&vault)?;
+    Ok(RecoveredAccounts {
+        selected_client_id: selected
+            .map(|index| vault.registrations[index].account.client_id.clone()),
+        accounts: vault
+            .registrations
+            .into_iter()
+            .map(|record| record.account)
+            .collect(),
+        warning,
+    })
 }
 
 fn client(timeout: u64) -> ureq::Agent {
@@ -293,24 +562,132 @@ fn client(timeout: u64) -> ureq::Agent {
     )
 }
 
-pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, String> {
-    let (host_id, existing) = {
-        let _guard = credentials_lock()?;
-        let mut vault = load()?;
-        if vault.prepare_host_id()? {
-            save(&vault)?;
+struct SignInAccount {
+    account: Account,
+    identity_hint: Option<String>,
+}
+
+struct SignInContext {
+    host_id: String,
+    existing: Option<SignInAccount>,
+}
+
+fn sign_in_context(
+    guard: &CredentialGuard<'_>,
+    selected: Option<&str>,
+    read: impl FnOnce() -> Result<Vault, String>,
+) -> Result<SignInContext, String> {
+    if let Some(context) = session_value(guard, |session| {
+        if session.host_id.is_empty() || session.host_id.starts_with("mali:") {
+            return None;
         }
-        let existing = selected_client_id
-            .map(|id| {
-                vault
-                    .registrations
-                    .iter()
-                    .find(|r| r.account.client_id == id)
-                    .cloned()
-                    .ok_or("Choose a saved ChatGPT account or add a new account.")
-            })
+        let existing = selected.map(|id| {
+            session
+                .accounts
+                .iter()
+                .find(|a| a.client_id == id)
+                .cloned()
+                .map(|account| SignInAccount {
+                    identity_hint: session.identity_hints.get(id).cloned(),
+                    account,
+                })
+        });
+        Some((session.host_id.clone(), existing))
+    })? {
+        let existing = context
+            .1
+            .map(|account| account.ok_or("Choose a saved ChatGPT account or add a new account."))
             .transpose()?;
-        (vault.host_id, existing)
+        return Ok(SignInContext {
+            host_id: context.0,
+            existing,
+        });
+    }
+    let mut vault = read()?;
+    if vault.prepare_host_id()? {
+        save(&vault, guard, false)?;
+    }
+    guard.remember(&vault)?;
+    let existing = selected
+        .map(|id| {
+            vault
+                .registrations
+                .iter()
+                .find(|r| r.account.client_id == id)
+                .map(|record| SignInAccount {
+                    account: record.account.clone(),
+                    identity_hint: record.tokens.as_ref().map(|tokens| tokens.id_token.clone()),
+                })
+                .ok_or("Choose a saved ChatGPT account or add a new account.")
+        })
+        .transpose()?;
+    Ok(SignInContext {
+        host_id: vault.host_id,
+        existing,
+    })
+}
+
+#[derive(Clone)]
+pub struct PendingSignIn {
+    cancel: Arc<AtomicBool>,
+    host_id: String,
+    registration: Registration,
+}
+
+impl PendingSignIn {
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+
+    fn merge(&self, vault: &mut Vault) -> Result<(), String> {
+        if vault.host_id != self.host_id {
+            return Err("The saved ChatGPT host changed. Cancel and sign in again.".into());
+        }
+        if let Some(record) = vault
+            .registrations
+            .iter_mut()
+            .find(|r| r.account.client_id == self.registration.account.client_id)
+        {
+            if record.account.subject != self.registration.account.subject {
+                return Err("Saved ChatGPT identity did not match.".into());
+            }
+            *record = self.registration.clone();
+        } else {
+            vault.registrations.push(self.registration.clone());
+        }
+        Ok(())
+    }
+
+    pub fn save(&self, authorize: bool) -> Result<Account, String> {
+        let guard = credentials_lock()?;
+        self.save_with(
+            &guard,
+            || if authorize { load_authorized() } else { load() },
+            |vault| save(vault, &guard, authorize),
+        )
+    }
+
+    fn save_with(
+        &self,
+        guard: &CredentialGuard<'_>,
+        read: impl FnOnce() -> Result<Vault, String>,
+        write: impl FnOnce(&Vault) -> Result<(), String>,
+    ) -> Result<Account, String> {
+        cancelled(&self.cancel)?;
+        let mut vault = read()?;
+        self.merge(&mut vault)?;
+        cancelled(&self.cancel)?;
+        write(&vault)?;
+        clear_refresh_required(&self.registration.account.client_id)?;
+        guard.remember(&vault)?;
+        Ok(self.registration.account.clone())
+    }
+}
+
+pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, String> {
+    let context = {
+        let guard = credentials_lock()?;
+        sign_in_context(&guard, selected_client_id.as_deref(), load)?
     };
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .map_err(|_| "Cannot start ChatGPT’s local sign-in callback.")?;
@@ -332,12 +709,13 @@ pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, Strin
         query.extend_pairs([
             (
                 "client_id",
-                existing
+                context
+                    .existing
                     .as_ref()
                     .map(|r| r.account.client_id.as_str())
                     .unwrap_or("dynamic_agent_client"),
             ),
-            ("ext_agent_host_id", &host_id),
+            ("ext_agent_host_id", &context.host_id),
             ("response_type", "code"),
             ("redirect_uri", &redirect),
             ("scope", SCOPES),
@@ -350,9 +728,9 @@ pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, Strin
                 &URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
             ),
         ]);
-        if let Some(registration) = &existing {
-            if let Some(tokens) = &registration.tokens {
-                query.append_pair("id_token_hint", &tokens.id_token);
+        if let Some(registration) = &context.existing {
+            if let Some(hint) = &registration.identity_hint {
+                query.append_pair("id_token_hint", hint);
             }
             if !registration.account.email.is_empty() {
                 query.append_pair("login_hint", &registration.account.email);
@@ -376,7 +754,7 @@ pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, Strin
                 &state,
                 &nonce,
                 &verifier,
-                existing,
+                context,
                 &worker_cancel,
             );
             let _ = sender.send(result);
@@ -519,9 +897,10 @@ fn finish_sign_in(
     state: &str,
     nonce: &str,
     verifier: &str,
-    existing: Option<Registration>,
+    context: SignInContext,
     cancel: &AtomicBool,
-) -> Result<Account, String> {
+) -> Result<PendingSignIn, String> {
+    let SignInContext { host_id, existing } = context;
     let deadline = Instant::now() + Duration::from_secs(300);
     let port = listener
         .local_addr()
@@ -604,29 +983,15 @@ fn finish_sign_in(
         signed_in: true,
         plan_enabled: has_plan(&tokens),
     };
-    let _guard = credentials_lock()?;
     cancelled(cancel)?;
-    let mut vault = load()?;
-    if let Some(record) = vault
-        .registrations
-        .iter_mut()
-        .find(|r| r.account.client_id == account.client_id)
-    {
-        if record.account.subject != account.subject {
-            return Err("Saved ChatGPT identity did not match.".into());
-        }
-        *record = Registration {
-            account: account.clone(),
+    Ok(PendingSignIn {
+        cancel: Arc::new(AtomicBool::new(false)),
+        host_id,
+        registration: Registration {
+            account,
             tokens: Some(tokens),
-        };
-    } else {
-        vault.registrations.push(Registration {
-            account: account.clone(),
-            tokens: Some(tokens),
-        });
-    }
-    save(&vault)?;
-    Ok(account)
+        },
+    })
 }
 
 fn verify_identity(
@@ -746,13 +1111,62 @@ fn has_plan(tokens: &Tokens) -> bool {
 }
 
 fn access_token(client_id: &str) -> Result<String, String> {
-    let _guard = credentials_lock()?;
-    let mut vault = load()?;
+    let guard = credentials_lock()?;
+    resolve_access_token(&guard, client_id, load)
+}
+
+fn resolve_access_token(
+    guard: &CredentialGuard<'_>,
+    client_id: &str,
+    read_vault: impl FnOnce() -> Result<Vault, String>,
+) -> Result<String, String> {
+    let now = now()?.saturating_add(60);
+    if let Some(access) = session_value(guard, |session| session.access_token(client_id, now))? {
+        return Ok(access);
+    }
+    let mut vault = read_vault()?;
     let registration = vault
         .registrations
         .iter_mut()
-        .find(|r| r.account.client_id == client_id)
+        .find(|record| record.account.client_id == client_id)
         .ok_or("Choose a ChatGPT account in Settings.")?;
+    let updated = refresh_registration(registration)?;
+    if updated {
+        save_refreshed(guard, &vault, client_id, || save(&vault, guard, false))?;
+    } else {
+        guard.remember(&vault)?;
+    }
+    let registration = vault
+        .registrations
+        .iter()
+        .find(|record| record.account.client_id == client_id)
+        .ok_or("Choose a ChatGPT account in Settings.")?;
+    let tokens = registration
+        .tokens
+        .as_ref()
+        .ok_or("This ChatGPT session ended. Continue with the saved account in Settings.")?;
+    if !has_plan(tokens) {
+        return Err("ChatGPT plan usage permission is no longer enabled. Continue with this account in Settings.".into());
+    }
+    Ok(tokens.access_token.clone())
+}
+
+fn save_refreshed(
+    guard: &CredentialGuard<'_>,
+    vault: &Vault,
+    client_id: &str,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Err(error) = write() {
+        guard.remember(vault)?;
+        return Err(error);
+    }
+    clear_refresh_required(client_id)?;
+    guard.remember(vault)
+}
+
+fn refresh_registration(registration: &mut Registration) -> Result<bool, String> {
+    let client_id = registration.account.client_id.clone();
     let previous = registration
         .tokens
         .as_ref()
@@ -762,15 +1176,19 @@ fn access_token(client_id: &str) -> Result<String, String> {
             "Enable ChatGPT plan usage by continuing with this account again in Settings.".into(),
         );
     }
-    if previous.expires_at > now()?.saturating_add(60) {
-        return Ok(previous.access_token.clone());
+    let refresh_required = REFRESH_REQUIRED
+        .lock()
+        .map_err(|_| "ChatGPT session storage stopped. Restart Mali.")?
+        .contains(&client_id);
+    if !refresh_required && previous.expires_at > now()?.saturating_add(60) {
+        return Ok(false);
     }
     let http = client(30);
     let response = http
         .post(TOKEN)
         .send_form([
             ("grant_type", "refresh_token"),
-            ("client_id", client_id),
+            ("client_id", client_id.as_str()),
             ("refresh_token", &previous.refresh_token),
             ("resource", RESOURCE),
         ])
@@ -789,30 +1207,21 @@ fn access_token(client_id: &str) -> Result<String, String> {
             registration.tokens = None;
             registration.account.signed_in = false;
             registration.account.plan_enabled = false;
-            save(&vault)?;
-            return Err(
-                "This ChatGPT session ended. Continue with the saved account in Settings.".into(),
-            );
+            return Ok(true);
         }
         return Err(error);
     }
     let response = token_response(response)?;
     if let Some(id_token) = &response.id_token {
-        let identity = verify_identity(&http, id_token, client_id, None)?;
+        let identity = verify_identity(&http, id_token, &client_id, None)?;
         if identity.sub != registration.account.subject {
             return Err("Refreshed ChatGPT identity did not match. Sign in again.".into());
         }
     }
     let tokens = make_tokens(response, Some(previous))?;
-    let access = tokens.access_token.clone();
-    let plan = has_plan(&tokens);
-    registration.account.plan_enabled = plan;
+    registration.account.plan_enabled = has_plan(&tokens);
     registration.tokens = Some(tokens);
-    save(&vault)?;
-    if !plan {
-        return Err("ChatGPT plan usage permission is no longer enabled. Continue with this account in Settings.".into());
-    }
-    Ok(access)
+    Ok(true)
 }
 
 pub fn models(client_id: &str) -> Result<Vec<Model>, String> {
@@ -823,6 +1232,9 @@ pub fn models(client_id: &str) -> Result<Vec<Model>, String> {
         .call()
         .map_err(|_| "Cannot load ChatGPT models right now.")?;
     if !response.status().is_success() {
+        if response.status().as_u16() == 401 {
+            forget_access(client_id, &access)?;
+        }
         return Err(api_error(response, "ChatGPT model list"));
     }
     let body: Value = response
@@ -848,7 +1260,7 @@ fn parse_models(body: Value) -> Result<Vec<Model>, String> {
 }
 
 pub fn unlink(client_id: &str) -> Result<(), String> {
-    let _guard = credentials_lock()?;
+    let guard = credentials_lock()?;
     let mut vault = load()?;
     let registration = vault
         .registrations
@@ -863,7 +1275,7 @@ pub fn unlink(client_id: &str) -> Result<(), String> {
     registration.tokens = None;
     registration.account.signed_in = false;
     registration.account.plan_enabled = false;
-    save(&vault)?;
+    save(&vault, &guard, false)?;
     result.map_err(|_| "Signed out locally. Remote revocation was not confirmed; disconnect Mali in ChatGPT Settings → Usage.".into())
 }
 
@@ -971,6 +1383,9 @@ pub fn turn(
         .send_json(request(model, messages, tools))
         .map_err(|_| "Cannot reach ChatGPT. Check your connection and try again.")?;
     if !response.status().is_success() {
+        if response.status().as_u16() == 401 {
+            forget_access(client_id, &access)?;
+        }
         return Err(api_error(response, "ChatGPT"));
     }
     let reader = BufReader::new(response.body_mut().as_reader().take(32 * 1024 * 1024));
@@ -1090,6 +1505,312 @@ fn message(response: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_record(id: &str, expires_at: u64) -> Registration {
+        Registration {
+            account: Account {
+                client_id: id.into(),
+                subject: format!("subject-{id}"),
+                email: String::new(),
+                signed_in: true,
+                plan_enabled: true,
+            },
+            tokens: Some(Tokens {
+                access_token: format!("access-{id}"),
+                refresh_token: format!("refresh-{id}"),
+                id_token: "test-id-token".into(),
+                scopes: SCOPES.split_whitespace().map(str::to_owned).collect(),
+                expires_at,
+            }),
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn rejected_refresh_remains_signed_out_when_persistence_is_blocked() {
+        let directory = tempfile::tempdir().unwrap();
+        let guard = CredentialGuard {
+            _local: CREDENTIALS.lock().unwrap(),
+            _file: credential_file_lock(directory.path(), Duration::ZERO).unwrap(),
+        };
+        let mut record = test_record("revoked", 0);
+        record.tokens = None;
+        record.account.signed_in = false;
+        record.account.plan_enabled = false;
+        let vault = Vault {
+            host_id: "public-host".into(),
+            registrations: vec![record],
+        };
+        assert_eq!(
+            save_refreshed(&guard, &vault, "revoked", || Err(
+                "Keychain write blocked".into()
+            ))
+            .unwrap_err(),
+            "Keychain write blocked"
+        );
+        let accounts = session_value(&guard, |session| Some(session.accounts.clone()))
+            .unwrap()
+            .unwrap();
+        assert!(!accounts[0].signed_in);
+        assert!(!accounts[0].plan_enabled);
+        assert!(
+            session_value(&guard, |session| session.access_token("revoked", 0))
+                .unwrap()
+                .is_none()
+        );
+        let context = sign_in_context(&guard, Some("revoked"), || {
+            panic!("Continue must not reread Keychain")
+        })
+        .unwrap();
+        assert_eq!(context.existing.unwrap().account.client_id, "revoked");
+        clear_session().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn recovery_selects_unexpired_account_and_context_never_rereads_one_time_grant() {
+        let directory = tempfile::tempdir().unwrap();
+        let guard = CredentialGuard {
+            _local: CREDENTIALS.lock().unwrap(),
+            _file: credential_file_lock(directory.path(), Duration::ZERO).unwrap(),
+        };
+        let vault = Vault {
+            host_id: "public-host".into(),
+            registrations: vec![
+                test_record("expired", 0),
+                test_record("usable", now().unwrap() + 3600),
+            ],
+        };
+        for selected in [None, Some("missing")] {
+            let index = selected_registration(&vault, selected, now().unwrap() + 60).unwrap();
+            assert_eq!(vault.registrations[index].account.client_id, "usable");
+        }
+        guard.remember(&vault).unwrap();
+        let context = sign_in_context(&guard, Some("expired"), || {
+            panic!("one-time grant must not be reread")
+        })
+        .unwrap();
+        assert_eq!(context.host_id, "public-host");
+        let existing = context.existing.unwrap();
+        assert_eq!(existing.account.client_id, "expired");
+        assert_eq!(existing.identity_hint.as_deref(), Some("test-id-token"));
+        assert_eq!(
+            resolve_access_token(&guard, "usable", || panic!(
+                "must reuse valid account access"
+            ))
+            .unwrap(),
+            "access-usable"
+        );
+        guard
+            .remember(&Vault {
+                host_id: "public-host".into(),
+                registrations: vec![],
+            })
+            .unwrap();
+        assert!(
+            sign_in_context(&guard, None, || panic!(
+                "host-only vault must not be reread"
+            ))
+            .unwrap()
+            .existing
+            .is_none()
+        );
+        clear_session().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn verified_grant_survives_silent_denial_and_explicit_retry_merges_current_vault() {
+        let directory = tempfile::tempdir().unwrap();
+        let guard = CredentialGuard {
+            _local: CREDENTIALS.lock().unwrap(),
+            _file: credential_file_lock(directory.path(), Duration::ZERO).unwrap(),
+        };
+        let pending = PendingSignIn {
+            cancel: Arc::new(AtomicBool::new(false)),
+            host_id: "public-host".into(),
+            registration: test_record("new", now().unwrap() + 3600),
+        };
+        assert!(
+            pending
+                .save_with(
+                    &guard,
+                    || Err("Keychain locked".into()),
+                    |_| panic!("no read, no write")
+                )
+                .is_err()
+        );
+        assert!(
+            pending
+                .save_with(
+                    &guard,
+                    || Ok(Vault {
+                        host_id: "public-host".into(),
+                        registrations: vec![]
+                    }),
+                    |_| Err("silent write denied".into())
+                )
+                .is_err()
+        );
+        let current = Vault {
+            host_id: "public-host".into(),
+            registrations: vec![test_record("concurrent-account", 0)],
+        };
+        let saved = pending
+            .save_with(
+                &guard,
+                || Ok(current),
+                |vault| {
+                    assert_eq!(vault.registrations.len(), 2);
+                    assert_eq!(
+                        vault.registrations[0]
+                            .tokens
+                            .as_ref()
+                            .unwrap()
+                            .refresh_token,
+                        "refresh-concurrent-account"
+                    );
+                    assert_eq!(
+                        vault.registrations[1]
+                            .tokens
+                            .as_ref()
+                            .unwrap()
+                            .refresh_token,
+                        "refresh-new"
+                    );
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.client_id, "new");
+        let mut changed_host = Vault {
+            host_id: "changed-host".into(),
+            registrations: vec![],
+        };
+        assert!(pending.merge(&mut changed_host).is_err());
+        let mut wrong_identity = Vault {
+            host_id: "public-host".into(),
+            registrations: vec![test_record("new", 0)],
+        };
+        wrong_identity.registrations[0].account.subject = "other-subject".into();
+        assert!(pending.merge(&mut wrong_identity).is_err());
+        pending.cancel();
+        assert!(
+            pending
+                .save_with(
+                    &guard,
+                    || panic!("cancelled grant must not read"),
+                    |_| panic!("cancelled grant must not save")
+                )
+                .is_err()
+        );
+        clear_session().unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn authorized_access_is_reusable_without_rereading_the_vault_and_expires() {
+        let directory = tempfile::tempdir().unwrap();
+        let guard = CredentialGuard {
+            _local: CREDENTIALS.lock().unwrap(),
+            _file: credential_file_lock(directory.path(), Duration::ZERO).unwrap(),
+        };
+        let expires_at = now().unwrap() + 3600;
+        let vault = Vault {
+            host_id: "test-host".into(),
+            registrations: vec![Registration {
+                account: Account {
+                    client_id: "test-client".into(),
+                    subject: "test-subject".into(),
+                    email: String::new(),
+                    signed_in: true,
+                    plan_enabled: true,
+                },
+                tokens: Some(Tokens {
+                    access_token: "temporary-access-token".into(),
+                    refresh_token: "never-cached-refresh-token".into(),
+                    id_token: "never-cached-id-token".into(),
+                    scopes: SCOPES.split_whitespace().map(str::to_owned).collect(),
+                    expires_at,
+                }),
+            }],
+        };
+        guard.invalidate_sessions().unwrap();
+        guard.remember(&vault).unwrap();
+        drop(vault);
+        assert_eq!(
+            resolve_access_token(&guard, "test-client", || panic!("must not reread Keychain"))
+                .unwrap(),
+            "temporary-access-token"
+        );
+        assert_eq!(
+            session_value(&guard, |session| Some(session.accounts.len())).unwrap(),
+            Some(1)
+        );
+        assert_eq!(
+            session_value(&guard, |session| session
+                .access_token("test-client", expires_at - 61))
+            .unwrap()
+            .as_deref(),
+            Some("temporary-access-token")
+        );
+        assert!(
+            session_value(&guard, |session| session
+                .access_token("test-client", expires_at))
+            .unwrap()
+            .is_none()
+        );
+        forget_access("test-client", "temporary-access-token").unwrap();
+        let rejected_vault = Vault {
+            host_id: "test-host".into(),
+            registrations: vec![Registration {
+                account: Account {
+                    client_id: "test-client".into(),
+                    subject: "test-subject".into(),
+                    email: String::new(),
+                    signed_in: true,
+                    plan_enabled: true,
+                },
+                tokens: Some(Tokens {
+                    access_token: "temporary-access-token".into(),
+                    refresh_token: "never-cached-refresh-token".into(),
+                    id_token: "never-cached-id-token".into(),
+                    scopes: SCOPES.split_whitespace().map(str::to_owned).collect(),
+                    expires_at,
+                }),
+            }],
+        };
+        guard.remember(&rejected_vault).unwrap();
+        assert_eq!(
+            resolve_access_token(&guard, "test-client", || Err(
+                "test vault remains protected".into()
+            ))
+            .unwrap_err(),
+            "test vault remains protected"
+        );
+        REFRESH_REQUIRED.lock().unwrap().remove("test-client");
+        clear_session().unwrap();
+        assert!(
+            session_value(&guard, |session| Some(session.accounts.len()))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn another_process_revision_invalidates_all_cached_account_access() {
+        let directory = tempfile::tempdir().unwrap();
+        let guard = CredentialGuard {
+            _local: CREDENTIALS.lock().unwrap(),
+            _file: credential_file_lock(directory.path(), Duration::ZERO).unwrap(),
+        };
+        guard.invalidate_sessions().unwrap();
+        guard.remember(&Vault::default()).unwrap();
+        assert!(session_value(&guard, |_| Some(())).unwrap().is_some());
+        guard._file.0.set_len(0).unwrap();
+        assert!(session_value(&guard, |_| Some(())).unwrap().is_none());
+    }
 
     #[test]
     fn fresh_host_ids_are_unique_uuid_v4_urns() {

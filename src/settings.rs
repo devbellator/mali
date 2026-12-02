@@ -29,6 +29,25 @@ impl Settings {
         }
     }
 
+    pub fn show_status(&self, ctx: &egui::Context) -> bool {
+        if self.open || (!self.chat.pending() && self.message.is_empty()) {
+            return false;
+        }
+        egui::TopBottomPanel::bottom("connection_progress")
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if self.chat.pending() {
+                        ui.label("Finishing ChatGPT connection…");
+                    } else {
+                        ui.label("Connection not saved. Your draft is kept in Settings.");
+                    }
+                    ui.button("Open Settings").clicked()
+                })
+                .inner
+            })
+            .inner
+    }
+
     pub fn show(&mut self, ctx: &egui::Context, hub: &Hub, raise: bool) {
         if raise {
             if !self.changed() && self.saved != hub.connection() {
@@ -52,21 +71,15 @@ impl Settings {
             if let Err(error) = result {
                 self.message =
                     format!("Connection not saved: {error} Your selections are kept here.");
-                self.open = true;
             }
         }
         if !self.open {
-            if self.chat.pending() {
-                egui::TopBottomPanel::bottom("connection_progress").show(ctx, |ui| {
-                    ui.label(
-                        "Finishing ChatGPT connection… Settings will reopen if it needs attention.",
-                    );
-                });
-            }
             return;
         }
+        let popup_open = egui::Popup::is_any_open(ctx);
         let mut open = true;
         let mut saved = false;
+        let mut close = false;
         let window = egui::Window::new("Settings")
             .id(egui::Id::new("settings"))
             .open(&mut open)
@@ -75,7 +88,12 @@ impl Settings {
             .max_height((ctx.content_rect().height() - 88.0).max(180.0))
             .default_width(430.0)
             .show(ctx, |ui| {
-                ui.strong(concat!("Installed version ", env!("CARGO_PKG_VERSION")));
+                ui.horizontal(|ui| {
+                    ui.strong(concat!("Installed version ", env!("CARGO_PKG_VERSION")));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        close = ui.button("Close").clicked();
+                    });
+                });
                 #[cfg(mali_updates)]
                 ui.horizontal_wrapped(crate::mac::updates::settings);
                 #[cfg(not(mali_updates))]
@@ -88,12 +106,23 @@ impl Settings {
                     .id_salt("settings_details")
                     .show(ui, |ui| saved = self.contents(ui, hub));
             });
-        if raise && let Some(window) = window {
-            ctx.move_to_top(window.response.layer_id);
+        if let Some(window) = window {
+            let layer = window.response.layer_id;
+            if raise {
+                ctx.move_to_top(layer);
+            }
+            if !popup_open
+                && ctx.top_layer_id() == Some(layer)
+                && ctx.memory(|memory| memory.is_above_modal_layer(layer))
+                && ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            {
+                close = true;
+            }
         }
         if saved {
             self.open = false;
-        } else if !open {
+        } else if close || !open {
             self.close(hub);
         }
     }
@@ -112,21 +141,13 @@ impl Settings {
     }
 
     fn close(&mut self, hub: &Hub) {
+        self.open = false;
         if self.draft.backend == Backend::ChatGpt && self.chat.pending() {
             self.save_when_ready = true;
-            self.open = false;
-        } else if !self.changed() {
-            self.open = false;
         } else if !self.key.trim().is_empty() {
             self.message = "Key not saved. Finish entering your API key and choose Save connection. Your draft stays here until you save or clear it.".into();
-        } else {
-            match self.save(hub) {
-                Ok(()) => self.open = false,
-                Err(error) => {
-                    self.message =
-                        format!("Connection not saved: {error} Your selections are kept here.")
-                }
-            }
+        } else if let Err(error) = self.save(hub) {
+            self.message = format!("Connection not saved: {error} Your selections are kept here.");
         }
     }
 
@@ -247,13 +268,6 @@ impl Settings {
                     .labelled_by(label.id);
                     ui.horizontal_wrapped(|ui| {
                         ui.weak("Saved in macOS Keychain.");
-                        if ui.small_button("Authorize saved credential").clicked() {
-                            self.message = match keys::mac::authorize(backend.key_name().unwrap()) {
-                                Ok(Some(_)) => "Saved credential authorized.".into(),
-                                Ok(None) => "No saved key. Paste your API key above.".into(),
-                                Err(error) => error,
-                            };
-                        }
                         if ui.small_button("Remove saved key").clicked() {
                             self.key.clear();
                             self.message = match keys::mac::remove(backend.key_name().unwrap()) {
@@ -262,7 +276,19 @@ impl Settings {
                             };
                         }
                     });
-                    ui.weak("When authorizing, choose Always Allow to trust this copy of Mali. Allow grants one read.");
+                    let account = backend.key_name().unwrap();
+                    if keys::mac::access_blocked(account)
+                        || keys::mac::needs_authorization(&self.message)
+                    {
+                        if ui.button("Authorize saved credential").clicked() {
+                            self.message = match keys::mac::authorize(account) {
+                                Ok(Some(_)) => "Saved credential authorized.".into(),
+                                Ok(None) => "No saved key. Paste your API key above.".into(),
+                                Err(error) => error,
+                            };
+                        }
+                        ui.weak("Choose Always Allow to trust this copy of Mali for future reads.");
+                    }
                 }
                 #[cfg(not(target_os = "macos"))]
                 ui.label(format!(
@@ -332,6 +358,7 @@ impl Settings {
 
     fn save(&mut self, hub: &Hub) -> Result<(), String> {
         if !self.changed() {
+            self.message.clear();
             return Ok(());
         }
         if hub.connection() != self.saved {
@@ -385,6 +412,177 @@ mod tests {
         }
     }
 
+    fn frame(
+        settings: &mut Settings,
+        ctx: &egui::Context,
+        hub: &Hub,
+        events: Vec<egui::Event>,
+        raise: bool,
+    ) -> egui::accesskit::TreeUpdate {
+        ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ctx| {
+                let reopen = settings.show_status(ctx);
+                settings.show(ctx, hub, raise || reopen);
+            },
+        )
+        .platform_output
+        .accesskit_update
+        .unwrap()
+    }
+
+    #[test]
+    fn close_button_hides_settings_and_reopening_keeps_an_incomplete_draft() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        let (_directory, hub) = workspace();
+        let mut settings = Settings::new(hub.connection());
+        settings.draft.backend = Backend::Xai;
+        settings.key = "unfinished-secret".into();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        frame(&mut settings, &ctx, &hub, vec![], false);
+        let tree = frame(&mut settings, &ctx, &hub, vec![], false);
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Authorize saved credential"))
+        );
+        let close = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Close window"))
+            .unwrap()
+            .0;
+        frame(
+            &mut settings,
+            &ctx,
+            &hub,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target: close,
+                data: None,
+            })],
+            false,
+        );
+        assert!(
+            !settings.open,
+            "The Settings close button must dismiss an unfinished connection"
+        );
+        let hidden = frame(&mut settings, &ctx, &hub, vec![], false);
+        assert!(
+            !hidden
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Window && n.label() == Some("Settings"))
+        );
+        let reopen = hidden
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some("Open Settings"))
+            .unwrap()
+            .0;
+        frame(
+            &mut settings,
+            &ctx,
+            &hub,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target: reopen,
+                data: None,
+            })],
+            false,
+        );
+        frame(&mut settings, &ctx, &hub, vec![], false);
+        assert!(settings.open);
+        assert_eq!(settings.key, "unfinished-secret");
+        assert!(settings.draft.backend == Backend::Xai);
+        assert!(hub.connection().backend == Backend::Local);
+    }
+
+    #[test]
+    fn escape_dismisses_settings_after_dismissing_its_provider_popup() {
+        use egui::accesskit::{Action, ActionRequest, Role};
+        let (_directory, hub) = workspace();
+        let mut settings = Settings::new(hub.connection());
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        frame(&mut settings, &ctx, &hub, vec![], false);
+        let tree = frame(&mut settings, &ctx, &hub, vec![], false);
+        let picker = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == Role::ComboBox)
+            .unwrap()
+            .0;
+        frame(
+            &mut settings,
+            &ctx,
+            &hub,
+            vec![egui::Event::AccessKitActionRequest(ActionRequest {
+                action: Action::Click,
+                target: picker,
+                data: None,
+            })],
+            false,
+        );
+        frame(&mut settings, &ctx, &hub, vec![], false);
+        assert!(egui::Popup::is_any_open(&ctx));
+        let escape = || egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut settings, &ctx, &hub, vec![escape()], false);
+        assert!(settings.open);
+        assert!(!egui::Popup::is_any_open(&ctx));
+        frame(&mut settings, &ctx, &hub, vec![], false);
+        frame(&mut settings, &ctx, &hub, vec![escape()], false);
+        assert!(!settings.open);
+    }
+
+    #[test]
+    fn escape_does_not_close_settings_behind_another_window() {
+        let (_directory, hub) = workspace();
+        let mut settings = Settings::new(hub.connection());
+        let ctx = egui::Context::default();
+        for pressed in [false, false, false, true] {
+            let _ = ctx.run(
+                egui::RawInput {
+                    events: if pressed {
+                        vec![egui::Event::Key {
+                            key: egui::Key::Escape,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+                |ctx| {
+                    settings.show(ctx, &hub, false);
+                    let other = egui::Window::new("Other window")
+                        .show(ctx, |ui| ui.label("Keep this window active"))
+                        .unwrap();
+                    ctx.move_to_top(other.response.layer_id);
+                },
+            );
+        }
+        assert!(settings.open);
+    }
+
     #[test]
     fn closing_changed_settings_persists_without_explicit_save() {
         let (directory, hub) = workspace();
@@ -411,13 +609,13 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_connection_remains_visible_and_preserves_saved_provider() {
+    fn closing_incomplete_connection_preserves_draft_without_trapping_the_user() {
         let (_directory, hub) = workspace();
         let saved = hub.connection();
         let mut settings = Settings::new(saved.clone());
         settings.draft.backend = Backend::ChatGpt;
         settings.close(&hub);
-        assert!(settings.open);
+        assert!(!settings.open);
         assert!(settings.message.contains("not saved"));
         assert!(hub.connection() == saved);
         assert!(settings.draft.backend == Backend::ChatGpt);
@@ -430,7 +628,7 @@ mod tests {
         settings.draft.backend = Backend::Xai;
         settings.key = "unfinished-secret".into();
         settings.close(&hub);
-        assert!(settings.open);
+        assert!(!settings.open);
         assert!(settings.message.contains("Key not saved"));
         assert!(hub.connection().backend == Backend::Local);
         assert_eq!(settings.key, "unfinished-secret");
@@ -444,9 +642,23 @@ mod tests {
         let newer = account_connection("newer-model");
         hub.save_connection(newer.clone(), || Ok(())).unwrap();
         settings.close(&hub);
-        assert!(settings.open);
+        assert!(!settings.open);
         assert!(settings.message.contains("changed elsewhere"));
         assert!(hub.connection() == newer);
+    }
+
+    #[test]
+    fn persistence_failure_keeps_the_draft_and_allows_dismissal() {
+        let (directory, hub) = workspace();
+        let saved = hub.connection();
+        std::fs::create_dir(directory.path().join("connection.json")).unwrap();
+        let mut settings = Settings::new(saved.clone());
+        settings.draft = account_connection("draft-model");
+        settings.close(&hub);
+        assert!(!settings.open);
+        assert!(settings.message.contains("not saved"));
+        assert!(hub.connection() == saved);
+        assert_eq!(settings.draft.model, "draft-model");
     }
 
     #[test]
@@ -456,7 +668,7 @@ mod tests {
         settings.draft.backend = Backend::Xai;
         settings.key = "unfinished-secret".into();
         settings.close(&hub);
-        assert!(settings.open);
+        assert!(!settings.open);
         settings.discard(&hub);
         settings.close(&hub);
         assert!(!settings.open);

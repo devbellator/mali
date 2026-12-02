@@ -189,6 +189,7 @@ fn chat_models_follow_the_agent_and_account_across_restarts() {
         account: "second-account".into(),
         ..account.clone()
     };
+    assert!(hub.set_agent_connection(1, &other).is_err());
     hub.save_connection(other.clone(), || Ok(())).unwrap();
     assert_eq!(hub.snapshot()[0].model_for(&other), "team-default");
     assert!(hub.set_model(1, &other, Some("wrong-account")).is_err());
@@ -221,11 +222,16 @@ fn chat_models_follow_the_agent_and_account_across_restarts() {
     hub.set_model(1, &changed, None).unwrap();
     assert_eq!(hub.snapshot()[0].model_for(&changed), "new-default");
     hub.save_connection(local.clone(), || Ok(())).unwrap();
-    hub.update(1, "First", "", "local-choice", &local).unwrap();
+    hub.set_agent_connection(1, &local).unwrap();
     hub.set_model(1, &local, None).unwrap();
     assert_eq!(hub.snapshot()[0].model_for(&local), hub.default_model);
     hub.begin(1, "active task", None).unwrap();
     assert!(hub.set_model(1, &local, Some("new-model")).is_err());
+    assert!(hub.set_agent_connection(1, &other).is_err());
+    assert!(
+        hub.agent_connection(&hub.snapshot()[0])
+            .same_provider(&local)
+    );
 }
 
 #[test]

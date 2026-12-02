@@ -287,7 +287,44 @@ impl Desktop {
         }
     }
 
-    fn conversation(&mut self, ctx: &egui::Context, agent: &Agent) {
+    fn chat_connection(&mut self, ui: &mut egui::Ui, agent: &Agent, current: &Connection) -> bool {
+        let provider = current.label();
+        let mut manage = false;
+        let picker = egui::ComboBox::from_id_salt(("chat_connection", agent.id))
+            .width(ui.available_width())
+            .truncate()
+            .selected_text(&provider)
+            .show_ui(ui, |ui| {
+                for saved in self.hub.connections() {
+                    let active = current.same_provider(&saved);
+                    if ui.selectable_label(active, saved.label()).clicked() {
+                        if !active {
+                            match self.hub.set_agent_connection(agent.id, &saved) {
+                                Ok(()) => self.focus_composer = true,
+                                Err(error) => self.error = Some(error),
+                            }
+                        }
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                manage = ui.button("Manage connections…").clicked();
+                if manage {
+                    ui.close();
+                }
+            })
+            .response;
+        ui.ctx().accesskit_node_builder(picker.id, |node| {
+            node.set_label("Chat subscription or connection");
+        });
+        picker.on_hover_text(format!(
+            "Choose a subscription or connection for this agent ({provider})"
+        ));
+        manage
+    }
+
+    fn conversation(&mut self, ctx: &egui::Context, agent: &Agent) -> bool {
+        let mut open_settings = false;
         let connection = self.hub.agent_connection(agent);
         let model = agent.model_for(&connection);
         let label = if model.is_empty() {
@@ -382,45 +419,54 @@ impl Desktop {
                     && ctx.input(|input| {
                         input.modifiers.command && input.key_pressed(egui::Key::Enter)
                     });
+                let can_send = !agent.busy && !draft.trim().is_empty();
                 let mut send = false;
                 ui.allocate_ui_with_layout(
                     egui::vec2(ui.available_width(), 32.0),
-                    egui::Layout::right_to_left(egui::Align::Center),
+                    egui::Layout::right_to_left(egui::Align::Min),
                     |ui| {
                         send = ui
                             .add_enabled(
-                                !agent.busy && !draft.trim().is_empty(),
+                                can_send,
                                 egui::Button::new(RichText::new("Send").color(Color32::WHITE))
                                     .fill(TEAL),
                             )
                             .clicked();
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(
-                                    !agent.busy,
-                                    egui::Button::new(format!("Model · {label}")).truncate(),
-                                )
-                                .on_hover_text("Choose this agent’s model")
-                                .clicked()
-                            {
-                                self.model_picker = Some(ModelPicker::new(
-                                    agent,
-                                    connection.clone(),
-                                    self.hub.port,
-                                    ctx,
-                                ));
-                            }
-                            let provider = connection.label();
-                            ui.add(
-                                egui::Label::new(RichText::new(&provider).color(MUTED)).truncate(),
-                            )
-                            .on_hover_text(provider);
-                        });
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 32.0),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                let width = (ui.available_width() * 0.52).min(260.0);
+                                ui.allocate_ui(egui::vec2(width, 32.0), |ui| {
+                                    if agent.busy {
+                                        ui.disable();
+                                    }
+                                    open_settings = self.chat_connection(ui, agent, &connection);
+                                });
+                                if ui
+                                    .add_enabled(
+                                        !agent.busy,
+                                        egui::Button::new(format!("Model · {label}")).truncate(),
+                                    )
+                                    .on_hover_text("Choose this agent’s model")
+                                    .clicked()
+                                {
+                                    self.model_picker = Some(ModelPicker::new(
+                                        agent,
+                                        connection.clone(),
+                                        self.hub.port,
+                                        ctx,
+                                    ));
+                                }
+                            },
+                        );
                     },
                 );
-                if (send || shortcut) && !agent.busy && !draft.trim().is_empty() {
-                    match self.hub.send(agent.id, draft.trim()) {
-                        Ok(()) => draft.clear(),
+                if (send || shortcut) && can_send {
+                    match self.hub.send(agent.id, self.drafts[&agent.id].trim()) {
+                        Ok(()) => {
+                            self.drafts.remove(&agent.id);
+                        }
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -521,6 +567,17 @@ impl Desktop {
         {
             self.model_picker = None;
             self.focus_composer = !agent.busy;
+        }
+        open_settings
+    }
+
+    fn show_settings(&mut self, ctx: &egui::Context, open: bool) {
+        if open {
+            self.settings
+                .get_or_insert_with(|| crate::settings::Settings::new(self.hub.connection()));
+        }
+        if let Some(settings) = &mut self.settings {
+            settings.show(ctx, &self.hub, open);
         }
     }
 
@@ -687,12 +744,13 @@ impl eframe::App for Desktop {
         if !agents.iter().any(|agent| Some(agent.id) == self.selected) {
             self.selected = agents.first().map(|agent| agent.id);
         }
-        let open_settings = self.roster(ctx, &agents);
+        let mut open_settings = self.roster(ctx, &agents);
         #[cfg(target_os = "macos")]
-        let open_settings = {
+        {
             crate::mac::update(ctx, &self.hub, self.selected);
-            crate::mac::take_settings_request() || open_settings
-        };
+            open_settings |= crate::mac::take_settings_request();
+        }
+        open_settings |= self.settings.as_ref().is_some_and(|s| s.show_status(ctx));
         if let Some(agent) = agents.iter().find(|agent| Some(agent.id) == self.selected) {
             let dropped = ctx.input(|input| input.raw.dropped_files.clone());
             for file in dropped {
@@ -705,7 +763,7 @@ impl eframe::App for Desktop {
             if self.show_files {
                 self.files_panel(ctx, agent);
             }
-            self.conversation(ctx, agent);
+            open_settings |= self.conversation(ctx, agent);
         } else {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
@@ -747,13 +805,7 @@ impl eframe::App for Desktop {
         {
             self.computer = None;
         }
-        if open_settings {
-            self.settings
-                .get_or_insert_with(|| crate::settings::Settings::new(self.hub.connection()));
-        }
-        if let Some(settings) = &mut self.settings {
-            settings.show(ctx, &self.hub, open_settings);
-        }
+        self.show_settings(ctx, open_settings);
         ctx.request_repaint_after(Duration::from_millis(
             if agents.iter().any(|agent| agent.busy) {
                 150

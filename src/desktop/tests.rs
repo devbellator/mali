@@ -3,21 +3,32 @@ use crate::providers::Backend;
 use egui::accesskit::{Action, ActionRequest, NodeId, Role, TreeUpdate};
 
 fn frame(app: &mut Desktop, ctx: &egui::Context, events: Vec<egui::Event>) -> TreeUpdate {
+    frame_at(app, ctx, egui::vec2(1000.0, 700.0), events)
+}
+
+fn frame_at(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> TreeUpdate {
     let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1000.0, 700.0),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         events,
         ..Default::default()
     };
     ctx.run(input, |ctx| {
         let agents = app.hub.snapshot();
-        app.roster(ctx, &agents);
+        let mut open_settings = app.roster(ctx, &agents);
+        open_settings |= app.settings.as_ref().is_some_and(|s| s.show_status(ctx));
         if let Some(agent) = agents.iter().find(|a| Some(a.id) == app.selected) {
-            app.conversation(ctx, agent);
+            if app.show_files {
+                app.files_panel(ctx, agent);
+            }
+            open_settings |= app.conversation(ctx, agent);
         }
         app.dialogs(ctx);
+        app.show_settings(ctx, open_settings);
     })
     .platform_output
     .accesskit_update
@@ -127,6 +138,106 @@ fn create_from_a_saved_subscription_and_change_its_model_with_accessible_control
     assert!(app.model_picker.is_none());
     assert_eq!(app.hub.snapshot()[0].model_for(&claude), "sonnet");
     assert_eq!(chat.focus, composer.0);
+}
+
+#[test]
+fn switch_the_chat_subscription_from_the_composer_and_keep_the_draft() {
+    let directory = tempfile::tempdir().unwrap();
+    let hub = Hub::open(directory.path().into(), "local".into(), 11434).unwrap();
+    let work = Connection {
+        backend: Backend::ChatGpt,
+        account: "work-account".into(),
+        account_name: "Work".into(),
+        model: "work-model".into(),
+    };
+    let personal = Connection {
+        account: "personal-account".into(),
+        account_name: "Personal".into(),
+        model: "personal-model".into(),
+        ..work.clone()
+    };
+    for saved in [&work, &personal, &Connection::default()] {
+        hub.save_connection(saved.clone(), || Ok(())).unwrap();
+    }
+    let writer = hub.add("Writer", "", "local", &personal).unwrap();
+    let editor = hub.add("Editor", "", "local", &personal).unwrap();
+    let mut app = Desktop::new(hub);
+    app.selected = Some(writer);
+    app.focus_composer = true;
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    app.style(&ctx);
+    frame(&mut app, &ctx, vec![]);
+    let chat = frame(&mut app, &ctx, vec![egui::Event::Text("My draft".into())]);
+    let (picker, node) = chat
+        .nodes
+        .iter()
+        .find(|(_, n)| {
+            n.role() == Role::ComboBox && n.label() == Some("Chat subscription or connection")
+        })
+        .expect("the composer must offer a subscription picker");
+    assert_eq!(node.value(), Some("ChatGPT · Personal"));
+    app.show_files = true;
+    for width in [720.0, 940.0] {
+        let small = frame_at(&mut app, &ctx, egui::vec2(width, 490.0), vec![]);
+        let bounds = |id| {
+            small
+                .nodes
+                .iter()
+                .find(|(n, _)| *n == id)
+                .unwrap()
+                .1
+                .bounds()
+                .unwrap()
+        };
+        let account = bounds(*picker);
+        let model = bounds(button(&small, "Model · personal-model"));
+        let send = bounds(button(&small, "Send"));
+        assert!(account.x1 <= model.x0 && model.x1 <= send.x0);
+        assert!(
+            (account.y1 - send.y1).abs() <= 1.0 && (model.y1 - send.y1).abs() <= 1.0,
+            "The chat controls must align: {account:?}, {model:?}, {send:?}"
+        );
+    }
+    app.show_files = false;
+    frame(&mut app, &ctx, vec![]);
+    frame(&mut app, &ctx, vec![click(*picker)]);
+    let menu = frame(&mut app, &ctx, vec![]);
+    button(&menu, "ChatGPT · Personal");
+    button(&menu, "Manage connections…");
+    frame(&mut app, &ctx, vec![click(button(&menu, "ChatGPT · Work"))]);
+    let switched = frame(&mut app, &ctx, vec![]);
+    button(&switched, "Model · work-model");
+    assert_eq!(app.drafts[&writer], "My draft");
+    frame(&mut app, &ctx, vec![click(*picker)]);
+    let menu = frame(&mut app, &ctx, vec![]);
+    frame(
+        &mut app,
+        &ctx,
+        vec![click(button(&menu, "Manage connections…"))],
+    );
+    let settings = frame(&mut app, &ctx, vec![]);
+    assert!(
+        settings
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Window && n.label() == Some("Settings"))
+    );
+    frame(&mut app, &ctx, vec![click(button(&settings, "Close"))]);
+    let chat = frame(&mut app, &ctx, vec![]);
+    assert!(
+        !chat
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == Role::Window && n.label() == Some("Settings"))
+    );
+    drop(app);
+    let reopened = Hub::open(directory.path().into(), "local".into(), 11434).unwrap();
+    let agents = reopened.snapshot();
+    let saved = |id| reopened.agent_connection(agents.iter().find(|a| a.id == id).unwrap());
+    assert!(saved(writer).same_provider(&work));
+    assert!(saved(editor).same_provider(&personal));
+    assert!(reopened.connection().same_provider(&Connection::default()));
 }
 
 #[test]

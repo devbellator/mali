@@ -293,7 +293,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_background_connection_reopens_with_previous_connection_intact() {
+    fn failed_background_connection_stays_dismissed_with_previous_connection_intact() {
         let directory = tempfile::tempdir().unwrap();
         let hub = Hub::open(directory.path().into(), String::new(), 11434).unwrap();
         let mut settings = Settings::new(hub.connection());
@@ -307,7 +307,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             settings.show(ctx, &hub, false)
         });
-        assert!(settings.open);
+        assert!(!settings.open);
         assert!(settings.message.contains("not saved"));
         assert_eq!(settings.chat.message, "Account unavailable");
         assert!(hub.connection().backend == Backend::Local);
@@ -335,7 +335,7 @@ mod tests {
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             settings.show(ctx, &hub, false)
         });
-        assert!(settings.open);
+        assert!(!settings.open);
         assert!(settings.message.contains("Additional sign-in expired"));
         assert!(hub.connection() == connection);
     }

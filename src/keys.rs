@@ -43,7 +43,13 @@ pub mod mac {
     }
 
     pub fn needs_authorization(error: &str) -> bool {
-        error.starts_with(ACCESS_MESSAGE)
+        error.contains(ACCESS_MESSAGE)
+    }
+
+    pub fn access_blocked(account: &str) -> bool {
+        blocked()
+            .lock()
+            .is_ok_and(|entries| entries.contains_key(account))
     }
 
     fn check(status: i32) -> Result<(), String> {

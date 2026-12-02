@@ -4,7 +4,7 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 ## Start on Mac
 
-[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Connect your provider in **Settings**. Click **New agent**, type a name, and press Return to start chatting. The form shows the connection the agent will use. Choose another saved connection there or later under **Edit**. For local chat, start Ollama and install a tool-capable model such as `ollama pull qwen3:4b`.
+[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Connect your provider in **Settings**. Click **New agent**, choose a saved connection, type a name, and press Return to chat. For local chat, start Ollama and install a tool-capable model such as `ollama pull qwen3:4b`.
 
 ### Update an existing installation
 
@@ -25,13 +25,13 @@ On 0.7.0, use **Check for Updates…** under Mali’s menu bar icon. On 0.6.1 or
 
 ChatGPT credentials stay in macOS Keychain. The other three clients manage their own credentials. Each native task starts in an empty temporary folder. Mali’s tools provide access to the teammate’s files, handoffs and enabled Linux desktop. Grok’s workspace sandbox also permits host file reads and network access. Google uses its locally available sandbox and permission settings. When a client requests approval for an action, Mali shows the request in the app. Each provider sets account eligibility and usage limits.
 
-The connection beside the message box belongs to the selected agent. Changing the default in Settings affects new agents. On upgrade, existing agents keep the connection active in their workspace. ChatGPT can distinguish individual saved accounts. For Claude, Grok, Google and the Ollama account option, the provider’s client supplies its current signed-in session.
+To switch subscriptions in a chat, click the provider or account name below the message box and choose a saved connection. Your next message to this agent uses that connection, and Mali remembers the choice. To add one, choose **Manage connections…**, sign in and save, then select it from the chat. The Settings default applies to new agents. ChatGPT lists individually saved accounts. Claude, Grok, Google and the Ollama account option use the current session in their respective clients.
 
 Click **Model** below the message box to choose a model for that agent. ChatGPT lists models available to that account, and local Ollama lists installed models. For other connections, enter an identifier supported by the provider. **Use default** restores the connection’s model, and **Provider default** lets a signed-in CLI choose.
 
-Closing Settings saves a complete connection and lets an in-progress ChatGPT sign-in finish in the background. For a new or replacement API key, click **Save connection** to store it in macOS Keychain. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Tasks send recent chat, agent instructions and any files the agent reads to the selected provider. The first task checks access.
+Click **Close**, the window’s **×**, or press **Escape** to leave Settings. A complete connection saves on close. An unfinished selection stays in Settings until you quit Mali, and a pending ChatGPT sign-in can finish in the background. To store a new or replacement API key in macOS Keychain, click **Save connection**. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Tasks send recent chat, agent instructions and any files the agent reads to the selected provider. The first task checks access.
 
-Mali reads saved credentials silently. If macOS requires permission, go to the corresponding connection in **Settings** and choose **Authorize saved credential**. The “org.quipshell.desktop” entry is Mali’s original Keychain service name. **Always Allow** authorizes future reads by this copy of Mali. Ad-hoc-signed updates can require fresh authorization.
+Mali reads saved credentials silently. Use **Authorize saved credential** only if macOS blocks an existing ChatGPT sign-in or API key. The “org.quipshell.desktop” entry is Mali’s original Keychain service name. **Always Allow** authorizes future reads by this copy of Mali. Ad-hoc-signed updates can require fresh authorization. Distributors should keep the same bundle identifier and Developer ID signing identity across [releases](#distribute-a-notarized-mac-build). Local Ollama, Claude Code, Grok CLI and Google Antigravity can run without opening Mali’s Keychain item.
 
 ## Give a teammate a computer
 

@@ -364,6 +364,17 @@ impl Hub {
         })
     }
 
+    pub fn set_agent_connection(&self, id: u64, connection: &Connection) -> Result<()> {
+        self.change(|agents| {
+            let agent = find_mut(agents, id)?;
+            if agent.busy {
+                return Err("Wait for this task to finish before changing its connection.".into());
+            }
+            agent.connection = Some(self.saved_connection(connection)?);
+            Ok(())
+        })
+    }
+
     pub fn set_model(&self, id: u64, connection: &Connection, model: Option<&str>) -> Result<()> {
         if let Some(model) = model {
             validate_model(model)?;

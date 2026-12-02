@@ -1096,29 +1096,29 @@ mod tests {
     #[test]
     fn signed_identity_rejects_bad_signature_issuer_audience_expiry_and_nonce() {
         use jsonwebtoken::{EncodingKey, Header, encode};
-        const FIXTURE_KEY: &str = "MIIEpAIBAAKCAQEAwxHfjxZm1oK_L7Fvq-8pbh9SkN4_ldzOveIzL9uxvb1JAV7DTRZQnrYjxaP3pgH4m4chYdfvv5zbm12KBoVEGlnHZM1h-6TWfhJadYw_uG2bLAdKZ1ET1Y3ZdQpPlLtlSVFApsgfWj_JUgIVjJy7bt1mkkCihDtl6MoAjQQDwKeNAPz9jHdXhSwKnAdbsaBtbB0UTrXX-JevSnEAgFq1edmmGz8JctgQwjMldkmYpZZ7Fqds4Llj1WopYwuNJWwu2vdIb6pFCPoQ7Exm8DQu_2mKq4DYetyJoM7mz4FkUaB7qOyM2XGlZS0LmnO7Td0mAvWF_71gDRUelJwrmvxp5QIDAQABAoIBAAkzqSOTT3OUBFfIG3f1VrN6p8bsrPwxR9FeP8LkrqxAJxb49OaIhHIQLnzOwMpkcmlHxRPb_1O_Hv7juTSYib9id8zyAUrBGlslG35LCOB2zyiTCXf5M6HRyK3EOD_QXTVJr26Opyf3NVR4g7K33AGdUQ7aHLB3KtYB3WfJhjHKwH8aqyQ2ffaoT8tflmz2LAD8ciBK_eUn20p5NCe6XHRWXyUW4fOr9wk5yWzxD1L9B7cRIamiLiD4DDTmYmsCprYkTomsZ2TNl9AAmGQE9CdvoyG3BoZhtRaoG5Y4BVj7nG-69RwZ9t-p_caFgE7iqp-A9HjKZz7dD2bWgqt0_ZECgYEA4TBA_ZCvMd2_72ueju6pi2NJLg0GLdjACnMszXd761WdKme81ogndw3cJ2MqpWTX4VTlB-5mVM6emIZ4PAeXv-FcShnC4lVuHJ3m8LELJnZm5Dj1s6KmLkSLae4K2JyQ70LswS0-bUwNL6GizUpov6yowRHo7FTto1MPkgjw3AkCgYEA3cKktev-84BlprRqJDPSvYDR_E4Y-vlQ4PktNaYUT0empOa5Djp7YRbv4mXjbk0YTk-fJADexmRP1i0Ol1ieF-DixdzC0gToBuN_zbk7UcmotyU6wlo-GhPqM3HUUeg9Q9SjmjtJH7NdbopegOx6R0Um-DVDCekReVwjRJIyjf0CgYAGJagQg-uUY-ZCZeCtLCyqpmov_KEHjVworN4zOajDUtH4f15zSMIzCMjStm1KmIcgGo4p-kMG26EOrtUHZnmo_kDjsPJV9VkNJO5R8bNJOIA0iK2EWtNIfgyENsBLC3MVZPFLkK2clC_j9fiYvAhB-zecFZ4THXpjM_g_10ij6QKBgQCR9E_wJHlSzskYpVnOpgUoEKckRkqOtJUU3StySfLIE0KM-gYGZVtbFXuhKKo9qKQ8to7pZWE6dj9Nma4m0n6K_MqEq73V-MC19_nf7vAp7m4KzIgV7ss84qqcXWj-17mq8UMUebyxDp6J6Kw2cm4whkUVzAhpd2q203uq4AZCCQKBgQDI_lu6UfyzVTIrS8SqE9k_9zvPgbrq8QEvy2FlryV1wwP76ewzG7Nz9mCDGewEjf7smLAEdxqhKbkE4u7sQGKQO1wK5t_wNC52R70U1n7ZLwqsy3d9eojoeJjpfJ8Iv8pjVf4RzspzwMqxpr3FvZkLWdI_i-VJbqRqbMvj9WtY9Q";
-        let keys: JwkSet = serde_json::from_value(json!({"keys":[{
-            "kty":"RSA", "alg":"RS256", "use":"sig", "kid":"fixture",
-            "n":"wxHfjxZm1oK_L7Fvq-8pbh9SkN4_ldzOveIzL9uxvb1JAV7DTRZQnrYjxaP3pgH4m4chYdfvv5zbm12KBoVEGlnHZM1h-6TWfhJadYw_uG2bLAdKZ1ET1Y3ZdQpPlLtlSVFApsgfWj_JUgIVjJy7bt1mkkCihDtl6MoAjQQDwKeNAPz9jHdXhSwKnAdbsaBtbB0UTrXX-JevSnEAgFq1edmmGz8JctgQwjMldkmYpZZ7Fqds4Llj1WopYwuNJWwu2vdIb6pFCPoQ7Exm8DQu_2mKq4DYetyJoM7mz4FkUaB7qOyM2XGlZS0LmnO7Td0mAvWF_71gDRUelJwrmvxp5Q", "e":"AQAB"
-        }]})).unwrap();
-        let mut header = Header::new(Algorithm::RS256);
-        header.kid = Some("fixture".into());
-        let sign = |claims: &Value| {
-            encode(
-                &header,
-                claims,
-                &EncodingKey::from_rsa_der(&URL_SAFE_NO_PAD.decode(FIXTURE_KEY).unwrap()),
-            )
-            .unwrap()
+        use rsa::{
+            RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, rand_core::OsRng, traits::PublicKeyParts,
         };
-        let claims = json!({"iss":ISSUER,"aud":"oaiapp_fixture","sub":"fixture-user", "exp":now().unwrap()+3600,"nonce":"fixture-nonce"});
+        let pair = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+        let der = pair.to_pkcs1_der().unwrap();
+        let signer = EncodingKey::from_rsa_der(der.as_bytes());
+        let keys: JwkSet = serde_json::from_value(json!({"keys":[{
+            "kty":"RSA", "alg":"RS256", "use":"sig", "kid":"signing-key",
+            "n":URL_SAFE_NO_PAD.encode(pair.n().to_bytes_be()),
+            "e":URL_SAFE_NO_PAD.encode(pair.e().to_bytes_be())
+        }]}))
+        .unwrap();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("signing-key".into());
+        let sign = |claims: &Value| encode(&header, claims, &signer).unwrap();
+        let claims = json!({"iss":ISSUER,"aud":"oaiapp_test","sub":"test-user", "exp":now().unwrap()+3600,"nonce":"test-nonce"});
         let check = |token: &str| {
             verify_identity_with_keys(
                 token,
-                "oaiapp_fixture",
-                Some("fixture-nonce"),
+                "oaiapp_test",
+                Some("test-nonce"),
                 &keys,
-                "fixture",
+                "signing-key",
             )
         };
         let valid = sign(&claims);
@@ -1144,8 +1144,8 @@ mod tests {
         assert!(
             verify_identity_with_keys(
                 &sign(&claims),
-                "oaiapp_fixture",
-                Some("fixture-nonce"),
+                "oaiapp_test",
+                Some("test-nonce"),
                 &keys,
                 "unknown-key"
             )

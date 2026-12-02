@@ -24,15 +24,28 @@ if [ -e "$bundle" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifie
     echo "Choose a Mali app bundle as the output." >&2
     exit 1
 fi
-cargo build --release --locked --bin mali
 stage=$(mktemp -d)
 output=$(mktemp -d "$parent/.mali-release.XXXXXX")
 trap 'rm -rf "$stage" "$output"' EXIT
+sh scripts/fetch-sparkle.sh "$stage/sparkle"
+MACOSX_DEPLOYMENT_TARGET=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' native/Info.plist)
+export MACOSX_DEPLOYMENT_TARGET
+MALI_SPARKLE_DIR="$stage/sparkle" cargo build --release --locked --bin mali
 app="$stage/Mali.app"
-mkdir -p "$app/Contents/MacOS"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources"
 cp -X native/Info.plist "$app/Contents/Info.plist"
 cp -X "${CARGO_TARGET_DIR:-target}/release/mali" "$app/Contents/MacOS/mali"
+framework="$app/Contents/Frameworks/Sparkle.framework"
+ditto "$stage/sparkle/Sparkle.framework" "$framework"
+cp -X "$stage/sparkle/LICENSE" "$app/Contents/Resources/Sparkle-LICENSE"
 if "$notarize"; then
+    sign_helper() { codesign --force --options runtime --timestamp --sign "$MALI_SIGN_IDENTITY" "$@"; }
+    helpers="$framework/Versions/Current"
+    sign_helper "$helpers/XPCServices/Installer.xpc"
+    sign_helper --preserve-metadata=entitlements "$helpers/XPCServices/Downloader.xpc"
+    sign_helper "$helpers/Autoupdate"
+    sign_helper "$helpers/Updater.app"
+    sign_helper "$framework"
     codesign --force --options runtime --timestamp --entitlements native/entitlements.plist --sign "$MALI_SIGN_IDENTITY" "$app"
     codesign --verify --strict --verbose "$app"
     ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/submission.zip"
@@ -48,11 +61,11 @@ if "$notarize"; then
 else
     codesign --force --sign - "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$output/Mali-Mac.zip"
 mkdir "$stage/check"
 ditto -x -k "$output/Mali-Mac.zip" "$stage/check"
-codesign --verify --strict "$stage/check/Mali.app"
+codesign --verify --deep --strict "$stage/check/Mali.app"
 if "$notarize"; then
     xcrun stapler validate "$stage/check/Mali.app"
     spctl --assess --type execute --verbose=2 "$stage/check/Mali.app"

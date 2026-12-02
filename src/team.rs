@@ -101,23 +101,7 @@ impl Hub {
                     .map_err(|e| format!("Cannot load team.json: {e}"))?,
                 false,
             ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
-                vec![
-                    Agent::new(
-                        1,
-                        "Robin",
-                        "Coordinate projects, turn requests into actionable plans and consult a teammate when their expertise would help.",
-                        &default_model,
-                    ),
-                    Agent::new(
-                        2,
-                        "Finch",
-                        "Edit drafts, check clarity and turn supplied material into concise, usable documents.",
-                        &default_model,
-                    ),
-                ],
-                true,
-            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), true),
             Err(e) => return Err(err(e)),
         };
         for agent in &mut agents {

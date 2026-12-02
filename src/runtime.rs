@@ -338,8 +338,20 @@ mod tests {
             .parse()
             .unwrap();
         let data = tempfile::tempdir().unwrap();
-        let hub = Hub::open(data.path().into(), model, port).unwrap();
-        hub.send(1, "Delegate this task to Finch: 'Use create_file to create kickoff.md containing the line Confirm the project owner.' After Finch replies, tell me where to find the file.").unwrap();
+        let hub = Hub::open(data.path().into(), model.clone(), port).unwrap();
+        hub.add(
+            "Coordinator",
+            "Coordinate tasks and delegate document creation.",
+            &model,
+        )
+        .unwrap();
+        hub.add(
+            "Writer",
+            "Write project documents in your own folder.",
+            &model,
+        )
+        .unwrap();
+        hub.send(1, "Delegate this task to Writer: 'Use create_file to create note.md containing the line Confirm the document owner.' After Writer replies, tell me where to find the file.").unwrap();
         hub.wait_for_tasks();
         let agents = hub.snapshot();
         for agent in agents.iter() {
@@ -351,15 +363,15 @@ mod tests {
             println!("{}: {}", agent.name, last.text);
         }
         let doc = hub
-            .read_file(2, "kickoff.md")
-            .expect("Finch should own kickoff.md");
-        assert!(doc.contains("Confirm the project owner"), "{doc}");
+            .read_file(2, "note.md")
+            .expect("Writer should own note.md");
+        assert!(doc.contains("Confirm the document owner"), "{doc}");
         assert!(hub.files(1).unwrap().is_empty());
         assert!(
             agents[0]
                 .entries
                 .iter()
-                .any(|e| e.kind == EntryKind::Activity && e.text.starts_with("Finch replied:"))
+                .any(|e| e.kind == EntryKind::Activity && e.text.starts_with("Writer replied:"))
         );
     }
 }

@@ -26,6 +26,44 @@ struct App {
 
 static APP: OnceLock<App> = OnceLock::new();
 
+#[cfg(mali_updates)]
+pub mod updates {
+    use super::*;
+
+    unsafe extern "C" {
+        fn mali_can_check_for_updates() -> bool;
+        fn mali_check_for_updates();
+        fn mali_automatic_update_checks() -> bool;
+        fn mali_set_automatic_update_checks(enabled: bool);
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn mali_tasks_running() -> bool {
+        APP.get()
+            .is_some_and(|app| app.hub.snapshot().iter().any(|agent| agent.busy))
+    }
+
+    pub fn settings(ui: &mut egui::Ui) {
+        ui.label(egui::RichText::new(concat!("Mali ", env!("CARGO_PKG_VERSION"))).strong());
+        let mut automatic = unsafe { mali_automatic_update_checks() };
+        if ui
+            .checkbox(&mut automatic, "Automatically check for updates")
+            .changed()
+        {
+            unsafe { mali_set_automatic_update_checks(automatic) };
+        }
+        if ui
+            .add_enabled(
+                unsafe { mali_can_check_for_updates() },
+                egui::Button::new("Check for Updates…"),
+            )
+            .clicked()
+        {
+            unsafe { mali_check_for_updates() };
+        }
+    }
+}
+
 pub fn update(ctx: &egui::Context, hub: &Hub, selected: Option<u64>) {
     if APP.get().is_none() {
         let _ = APP.set(App {

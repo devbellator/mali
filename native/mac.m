@@ -4,6 +4,9 @@
 #import <ServiceManagement/ServiceManagement.h>
 #import "pocket.h"
 #import "wake.h"
+#ifdef MALI_SPARKLE
+void mali_install_updater(NSMenu *menu);
+#endif
 
 @interface QSNative : NSObject <AVSpeechSynthesizerDelegate, NSMenuDelegate>
 @property(nonatomic) NSStatusItem *item;
@@ -394,6 +397,9 @@ void qs_install(void (*command)(const char *), void (*quit)(void)) {
     QSMenu(menu, @"Create / manage Personal Voice…", @selector(personalSettings:));
     [menu addItem:NSMenuItem.separatorItem];
     if (@available(macOS 13.0, *)) native.loginItem = QSMenu(menu, @"Open at Login", @selector(toggleLogin:));
+#ifdef MALI_SPARKLE
+    mali_install_updater(menu);
+#endif
     QSMenu(menu, @"Quit Mali", @selector(quitApp:));
     native.item.menu = menu;
     [native setMessage:@"Ready · listening paused"];

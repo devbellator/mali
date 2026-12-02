@@ -4,7 +4,11 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 ## Start on Mac
 
-[Download Mali for Apple silicon and start your first task](https://devbellator.github.io/mali/), or [build Mali from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. If you are upgrading from Quipshell, quit it before opening Mali. Select **Connection & settings** in the sidebar and choose a model connection. For local models, start Ollama and install a tool-capable model, for example with `ollama pull qwen3:4b`.
+[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Choose a provider in **Connection & settings**, then select **Create a teammate** and give it a name and a role. Your first workspace starts empty. For a local connection, start Ollama and install a tool-capable model with a command such as `ollama pull qwen3:4b`.
+
+### Update an existing installation
+
+If you have Mali 0.6.1 or earlier, or Quipshell, quit it and install the download once. Your saved teammates, conversations, files, and connection settings carry over. From 0.7.0 onward, Mali checks for updates while it runs and prompts you when a release is available. To check now, use **Check for Updates…** in Mali’s menu bar. You can change automatic checks in **Connection & settings**. When you accept an update, Mali waits for active agent tasks to finish before it relaunches.
 
 | Connection | Setup |
 | --- | --- |
@@ -13,9 +17,9 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 | Grok | Install the Grok CLI. Choose **Sign in with Grok CLI**, complete the provider login, then save. The client uses its own account session. [Grok CLI](https://docs.grok.com/build/cli/headless-scripting) |
 | Google Antigravity | Install Antigravity CLI, choose **Sign in with Google Antigravity CLI**, and sign in to a Google account with Antigravity access. [Google’s client guide](https://antigravity.google/docs/cli/acp) |
 | Ollama on this device | Start [Ollama](https://ollama.com/download) and select your installed model under each teammate’s profile. The starter tag is `qwen3:4b`. |
-| Ollama account | Select **Open Ollama to sign in** and sign in to your account. Choose a cloud tag such as `gemma4:cloud`, then **Save connection**. Your Ollama plan’s usage limits apply. [Ollama Cloud](https://docs.ollama.com/cloud) |
-| Ollama Cloud API | Paste an [Ollama API key](https://ollama.com/settings/keys), choose a hosted model such as `gemma4:31b`, then save. |
-| xAI API key | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model such as `grok-4.7`. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
+| Ollama account | Select **Open Ollama to sign in** and sign in to your account. Choose an available cloud model, then **Save connection**. Your Ollama plan’s usage limits apply. [Ollama Cloud](https://docs.ollama.com/cloud) |
+| Ollama Cloud API | Paste an [Ollama API key](https://ollama.com/settings/keys), choose a hosted model, then save. |
+| xAI API key | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model available to your account. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
 
 ChatGPT credentials stay in macOS Keychain. The other three clients manage their own credentials. Each native task starts in an empty temporary folder. Mali’s tools provide access to the teammate’s files, handoffs and enabled Linux desktop. Grok’s workspace sandbox also permits host file reads and network access. Google uses its locally available sandbox and permission settings. When a client requests approval for an action, Mali shows the request in the app. Each provider sets account eligibility and usage limits.
 
@@ -24,9 +28,8 @@ Cloud model selection applies to all teammates. Tasks send recent conversation, 
 ## Give a teammate a computer
 
 1. Open [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) on your Mac.
-2. In Mali choose **Robin → Computer → Start computer**. First start downloads and builds a Linux desktop image. Finch and future teammates reuse the image and get their own screens and home folders.
-3. Send Robin this task in chat: **“On your Linux desktop, put the text ‘Meeting at noon’ into the open Notebook.txt and save it.”** Open **Computer** to watch the editor.
-4. Choose **Take control** to click, type, send shortcuts, or open the editor or browser. **Hand back to agent** returns control. If a chat task ended while waiting for you, send **“Continue on your desktop.”**
+2. Select your teammate and choose **Computer → Start computer**. The first start builds the Linux desktop image. Each teammate gets a separate screen and home folder.
+3. Send a task in chat and open **Computer** to watch. Choose **Take control** to click, type, or open the editor or browser. **Hand back to agent** returns control. If a task ended while waiting for you, ask the teammate to continue.
 
 Each desktop opens Mousepad with `~/Documents/Notebook.txt` and includes the lightweight NetSurf browser. Modern sites that require extensive JavaScript may need a different browser. Tool-capable models can read window titles, launch apps, type and press keys. Visual tasks such as clicking a particular item require a model that supports both screenshots and tools. Viewing the screen yourself works independently of the model.
 
@@ -37,7 +40,7 @@ The local app must be running and the Mac awake for agents to work. A guest has 
 ## Menu bar and voice
 
 - Closing the Mac window leaves Mali available from its speech-bubble menu bar icon. Pick **Open Mali** to return or **Quit Mali** to exit. Choose **Open at Login** on macOS 13 or later to launch on future sign-ins. macOS may ask you to approve the login item.
-- Select your teammate, then use the menu bar item **Listen for “Daddy’s home”**. Grant Microphone and Speech Recognition access. Say **“Daddy’s home, draft a kickoff checklist”**, or say the wake phrase, pause, and give the command within 12 seconds. Pause briefly at the end to submit. **Pause listening** releases the microphone.
+- Select your teammate, then use the menu bar item **Listen for “Daddy’s home”**. Grant Microphone and Speech Recognition access. Say **“Daddy’s home”** followed by your command, or pause and give the command within 12 seconds. Pause briefly at the end to submit. **Pause listening** releases the microphone.
 - Wake detection and English transcription run on this Mac while it is awake and Mali is running. On-device US English speech recognition and a microphone are required. The app sends the recognized command to the selected teammate and stores it in the conversation. Ambient transcripts stay in memory and Mali does not save recordings. Anyone in microphone range who says the phrase can activate it.
 - For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. In **Connection & settings → Voice → Read replies aloud**, choose **Off**, **Voice commands**, or **All replies**. All replies includes new final answers to typed and spoken tasks and final answers from delegated teammates. Activity, errors and earlier chat entries stay silent. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
 
@@ -53,13 +56,9 @@ uvx pocket-tts serve --host 127.0.0.1 --port 7984 --default-voice "$HOME/Music/m
 
 4. Choose **Use local Pocket TTS** from Mali’s menu bar. It uses your reference voice for the replies selected under **Read replies aloud**. Mali sends reply text to the loopback server and plays the returned audio. Your recording stays on your Mac. The first run downloads model weights. [Pocket TTS source](https://github.com/kyutai-labs/pocket-tts) · [Server options](https://kyutai-labs.github.io/pocket-tts/CLI%20Commands/serve/)
 
-## Try a handoff
+## Work with multiple teammates
 
-Select **Robin** and send this task.
-
-> Ask Finch to create kickoff.md in Finch’s folder with three project kickoff checks. When Finch replies, tell me where to find the file.
-
-Expand the activity in Robin’s conversation to see the handoff. Select **Finch → Files** to read the result or open its folder. Drop a UTF-8 text file into a teammate’s window to provide a draft for editing. Each teammate handles one task at a time and can consult one available teammate per task.
+Create a second teammate, then ask the first to consult it by name. Expand the activity in the conversation to follow the handoff. Open the teammate’s **Files** tab to see what it saved. You can also drop a UTF-8 text file into the teammate’s window. Each teammate handles one task at a time and can consult one available teammate per task.
 
 ## Storage
 
@@ -75,7 +74,7 @@ Install stable Rust and the native build tools for your platform. On macOS, use 
 ./bundle-macos.sh
 ```
 
-Open `dist/Mali.app`. The script also writes `dist/Mali-Mac.zip`. By default it signs locally, and Gatekeeper can show the unverified-app warning for a downloaded copy. For source builds on other desktop platforms, use `cargo run --release --locked`. The menu bar, wake listening, Keychain and Personal Voice integrations are specific to macOS.
+Open `dist/Mali.app`. The script verifies and embeds the pinned Sparkle framework and writes `dist/Mali-Mac.zip`. By default it signs locally, and Gatekeeper can show the unverified-app warning for a downloaded copy. For a source build without the Mac updater, use `cargo run --release --locked`. The menu bar, wake listening, Keychain and Personal Voice integrations are specific to macOS.
 
 ### Distribute a notarized Mac build
 
@@ -86,18 +85,21 @@ xcrun notarytool store-credentials MaliNotary
 MALI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" MALI_NOTARY_PROFILE=MaliNotary ./bundle-macos.sh --notarize
 ```
 
-The distribution build signs with the hardened runtime and a secure timestamp, waits for Apple’s acceptance, staples the ticket to the app and checks the extracted ZIP with Gatekeeper before exposing the files. Publish that ZIP with your GitHub release. The [release notes](https://github.com/devbellator/mali/releases/latest) identify how each download was signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+The distribution build signs with the hardened runtime and a secure timestamp, waits for Apple’s acceptance, staples the ticket to the app and checks the extracted ZIP with Gatekeeper. The [release notes](https://github.com/devbellator/mali/releases/latest) identify how each download was signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+
+### Publish an in-app update
+
+For each release, raise the Cargo version and the short version and build number in `native/Info.plist`. Build the bundle, then run `./scripts/make-appcast.sh`. This signs the update archive and feed using the Mali publisher’s Ed25519 key in macOS Keychain and verifies both signatures. Publish `dist/Mali-Mac.zip` and `dist/appcast.xml` together in the GitHub release tagged `v<short version>`, then mark it latest. Existing installations trust the public key in their bundle. A fork distributing updates needs its own key and feed URL. [Sparkle publishing guide](https://sparkle-project.org/documentation/publishing/)
 
 ### Tests
 
 ```sh
 cargo test --locked
-cargo test --locked --bin mali model_driven_consultation -- --ignored
 ```
 
-To exercise two real Linux desktops, start Docker and run `cargo test --locked --bin mali desktop_task_controls -- --ignored`. This checks tool dispatch, screenshots, manual takeover, browser launch and independent documents after reopening the workspace.
+To exercise two real Linux desktops, start Docker and run `cargo test --locked --bin mali desktop_controls_and_persists_in_an_isolated_home -- --ignored`. This checks screenshots, manual takeover, browser launch and independent documents after reopening the workspace.
 
-The model_driven_consultation command uses a temporary loopback model server to exercise a multi-agent file handoff. On macOS the wake gate can be tested independently of microphone permissions.
+On macOS the wake gate can be tested independently of microphone permissions.
 
 ```sh
 clang -fobjc-arc -framework Foundation native/wake.m native/wake_test.m -o /tmp/mali-wake-test
@@ -106,7 +108,7 @@ clang -fobjc-arc -fblocks -framework Foundation -framework AppKit -framework AVF
 /tmp/mali-speech-test
 ```
 
-On a Mac with audio output, run `python3 native/test_pocket.py` to check Pocket TTS playback using a short silent WAV. Stop the local Pocket TTS server first so the fixture can use port 7984.
+With a local Pocket TTS server running on port 7984 and a Mac with audio output, run `python3 native/test_pocket.py` to check voice playback and cancellation.
 
 For a live integration test, start Ollama with a tool-capable model and use its installed tag.
 

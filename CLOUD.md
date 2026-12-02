@@ -1,16 +1,12 @@
 # Always-on agent computers
 
-Mali 0.5 runs the agents and their Linux desktops on the Mac. This design moves **both the agent task and its Linux desktop** to a server so the Mac can disconnect after submitting a task.
-
-## How Grok Bot assigns computers
-
-xAI describes one persistent Firecracker microVM per user. Your personal Bots share its files, browser sessions and accounts. A Team Bot uses its own computer in shared conversations such as Slack channels and group chats. In a private chat it usually uses the member’s computer. Grok Bot can also delegate coding tasks to Cloud Agents that run on separate computers. [Grok Bot team architecture](https://docs.x.ai/grok-bot/teams-and-enterprises)
+The free Mac app runs agents and their Linux desktops locally. This proposal would run the task and its desktop on a server so work can continue after the Mac disconnects.
 
 ## First hosted version
 
 Start with one private Linux VM for one workspace owner. Reuse the Rust task loop, the guest image and one persistent home volume per teammate. Keep the desktop viewer, microphone, wake phrase and Personal Voice on the Mac. The server can finish accepted tasks while the Mac sleeps. Voice activation requires an awake device with a microphone.
 
-For example, Robin and Finch would each have a separate Linux container, screen and home disk on that VM. The containers share the host kernel. If each agent needs its own kernel and credentials, have the service provision a VM per teammate from the same desktop image, store its VM and disk IDs with the teammate, and route the worker and viewer to that VM. Stop the VM when idle and reattach its disk on restart. A managed VM per teammate can provide this isolation without operating Firecracker directly.
+Each teammate would have a separate Linux container, screen and home volume on that VM. The containers would share the host kernel. If each teammate needs its own kernel, provision a VM per teammate, store its VM and disk IDs, and route its worker and viewer there. Stop the VM when idle and reattach its disk on restart.
 
 | Component | Responsibility |
 | --- | --- |

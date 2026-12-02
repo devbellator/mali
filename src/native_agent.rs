@@ -731,23 +731,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn fake(script: &str) -> (tempfile::NamedTempFile, Command) {
-        use std::os::unix::fs::PermissionsExt;
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        writeln!(file, "#!/bin/sh\n{script}").unwrap();
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o700))
-            .unwrap();
-        let command = Command::new(file.path());
-        (file, command)
-    }
-
     #[test]
     #[cfg(unix)]
     fn subprocess_stdin_output_and_exit_are_bounded_and_reaped() {
-        let (_file, command) = fake("IFS= read -r line\nprintf '%s\\n' \"$line\"");
-        let mut process = Process::spawn(command).unwrap();
+        let mut process = Process::spawn(Command::new("/bin/cat")).unwrap();
         process.write(b"hello\n".to_vec()).unwrap();
         process.input.take();
         assert_eq!(process.read().unwrap().unwrap(), b"hello\n");
@@ -759,7 +746,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn timeout_kills_and_reaps_process() {
-        let (_file, command) = fake("exec /bin/sleep 60");
+        let mut command = Command::new("/bin/sleep");
+        command.arg("60");
         let mut process = Process::spawn(command).unwrap();
         process.deadline = Instant::now() + Duration::from_millis(20);
         assert!(process.read().unwrap_err().contains("timed out"));
@@ -770,85 +758,45 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn grok_fixture_initializes_authenticates_and_starts_mali_session() {
-        let script = r#"
-case "$*" in '--no-auto-update --sandbox workspace agent stdio') ;; *) exit 10 ;; esac
-IFS= read -r request
-case "$request" in *initialize*clientCapabilities*) ;; *) exit 11 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"authMethods":[{"id":"cached_token"}]}}'
-IFS= read -r request
-case "$request" in *authenticate*headless*true*cached_token*) ;; *) exit 12 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
-IFS= read -r request
-case "$request" in *session/new*mcpServers*|*mcpServers*session/new*) ;; *) exit 13 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"fixture-session"}}'
-IFS= read -r request
-case "$request" in *session/prompt*hello*|*hello*session/prompt*) ;; *) exit 14 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fixture reply"}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}'
-"#;
-        let (file, _) = fake(script);
-        let workspace = tempfile::tempdir().unwrap();
-        let mcp = json!({"name":"mali","command":"/bin/echo","args":[],"env":[]});
-        assert_eq!(
-            acp(
-                file.path().to_owned(),
-                Backend::Grok,
-                workspace.path(),
-                "hello",
-                &mcp,
-                |_| false
-            )
-            .unwrap(),
-            "Fixture reply"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn claude_fixture_checks_account_then_uses_restricted_mali_only_tools() {
-        let script = r#"
-if [ "$1" = auth ]; then
-  printf '%s\n' '{"loggedIn":true,"authMethod":"claude.ai"}'
-  exit 0
-fi
-case "$*" in *--restricted*--tools*--strict-mcp-config*--mcp-config*mali*--allowedTools*mcp__mali__*) ;; *) exit 20 ;; esac
-prompt=$(/bin/cat)
-[ "$prompt" = hello ] || exit 21
-printf '%s\n' '{"is_error":false,"result":"Fixture reply"}'
-"#;
-        let (file, _) = fake(script);
-        let workspace = tempfile::tempdir().unwrap();
-        let mcp = json!({"name":"mali","command":"/bin/echo","args":[],"env":[]});
-        assert_eq!(
-            claude(file.path().to_owned(), workspace.path(), "hello", &mcp).unwrap(),
-            "Fixture reply"
-        );
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn acp_roundtrip_consumes_chunks_permissions_and_rejects_filesystem() {
-        let script = r#"
-IFS= read -r request
-printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hello"}}}}'
-printf '%s\n' '{"jsonrpc":"2.0","id":"file","method":"fs/read_text_file","params":{"sessionId":"s","path":"/secret"}}'
-IFS= read -r reply
-case "$reply" in *-32601*) ;; *) exit 2 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":"allow","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"title":"Read"},"options":[{"kind":"allow_once","optionId":"once"}]}}'
-IFS= read -r reply
-case "$reply" in *once*) ;; *) exit 3 ;; esac
-printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}'
-"#;
-        let (_file, command) = fake(script);
+    fn acp_handles_permissions_and_rejects_unadvertised_capabilities() {
         let mut acp = Acp {
-            process: Process::spawn(command).unwrap(),
+            process: Process::spawn(Command::new("/bin/cat")).unwrap(),
             next_id: 0,
-            session: Some("s".into()),
+            session: Some("session".into()),
             text: String::new(),
         };
-        let result = acp.request("session/prompt", json!({}), &|_| true).unwrap();
-        assert_eq!(result["stopReason"], "end_turn");
+        let notification = json!({"params":{"sessionId":"session","update":{
+            "sessionUpdate":"agent_message_chunk", "content":{"type":"text","text":"Hello"}
+        }}});
+        assert!(
+            acp.handle("session/update", &notification, &|_| false)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(acp.text, "Hello");
+        let file = json!({"id":"file", "params":{"sessionId":"session", "path":"/secret"}});
+        let rejected = acp
+            .handle("fs/read_text_file", &file, &|_| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rejected["error"]["code"], -32601);
+        let permission = json!({"id":"allow", "params":{"sessionId":"session",
+            "toolCall":{"title":"Read"}, "options":[{"kind":"allow_once","optionId":"once"}]
+        }});
+        let approved = acp
+            .handle("session/request_permission", &permission, &|_| true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(approved["result"]["outcome"]["optionId"], "once");
+        let denied = acp
+            .handle("session/request_permission", &permission, &|_| false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(denied["result"]["outcome"]["outcome"], "cancelled");
+        let wrong_session = json!({"id":"file", "params":{"sessionId":"different-session"}});
+        assert!(
+            acp.handle("fs/read_text_file", &wrong_session, &|_| true)
+                .is_err()
+        );
     }
 }

@@ -206,6 +206,11 @@ impl Settings {
                 crate::mac::options();
             }
         }
+        #[cfg(mali_updates)]
+        {
+            ui.separator();
+            crate::mac::updates::settings(ui);
+        }
         false
     }
 

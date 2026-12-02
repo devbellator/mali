@@ -1498,7 +1498,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mali"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "base64 0.23.1",
  "cc",
@@ -1508,6 +1508,7 @@ dependencies = [
  "image",
  "jsonwebtoken",
  "libc",
+ "rsa",
  "serde",
  "serde_json",
  "sha2",

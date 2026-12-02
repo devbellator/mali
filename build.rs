@@ -1,4 +1,5 @@
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(mali_updates)");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
@@ -13,7 +14,22 @@ fn main() {
     ] {
         println!("cargo:rerun-if-changed={file}");
     }
-    cc::Build::new()
+    println!("cargo:rerun-if-env-changed=MALI_SPARKLE_DIR");
+    let mut native = cc::Build::new();
+    if let Some(dir) = std::env::var_os("MALI_SPARKLE_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        native
+            .flag(format!("-F{}", dir.display()))
+            .define("MALI_SPARKLE", None)
+            .file("native/updates.m");
+        println!("cargo:rerun-if-changed=native/updates.m");
+        println!("cargo:rustc-cfg=mali_updates");
+        println!("cargo:rustc-link-search=framework={}", dir.display());
+        println!("cargo:rustc-link-arg-bin=mali=-framework");
+        println!("cargo:rustc-link-arg-bin=mali=Sparkle");
+        println!("cargo:rustc-link-arg-bin=mali=-Wl,-rpath,@executable_path/../Frameworks");
+    }
+    native
         .files([
             "native/mac.m",
             "native/pocket.m",

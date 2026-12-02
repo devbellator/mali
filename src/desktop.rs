@@ -85,11 +85,6 @@ impl Desktop {
             .show(ctx, |ui| {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Mali").size(23.0).strong());
-                ui.label(
-                    RichText::new("Your agents, one conversation away")
-                        .size(11.0)
-                        .color(MUTED),
-                );
                 ui.add_space(20.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Agents").strong().color(MUTED));
@@ -260,7 +255,7 @@ impl Desktop {
         }
     }
 
-    fn conversation(&mut self, ctx: &egui::Context, agent: &Agent, teammate: Option<&Agent>) {
+    fn conversation(&mut self, ctx: &egui::Context, agent: &Agent) {
         let connection = self.hub.connection();
         let model: &str = if connection.backend == crate::providers::Backend::Local {
             &agent.model
@@ -380,70 +375,94 @@ impl Desktop {
                 }
             });
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS).inner_margin(24)).show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt(("thread", agent.id))
-                .stick_to_bottom(true)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if agent.entries.is_empty() {
-                        ui.add_space(12.0);
-                        ui.heading(format!("What can {} help with?", agent.name));
-                        ui.label(&agent.role);
-                        ui.add_space(8.0);
-                        let (label, task) = match teammate {
-                            Some(peer) => (
-                                format!("Draft a task with {}", peer.name),
-                                format!("Delegate drafting a project kickoff checklist to {}. Review their result, then save the final checklist as kickoff.md in your work folder.", peer.name),
-                            ),
-                            None => (
-                                "Draft a kickoff task".into(),
-                                "Create a project kickoff checklist and save it as kickoff.md in your work folder.".into(),
-                            ),
-                        };
-                        if ui.add(egui::Button::new(label).wrap()).clicked() {
-                            self.drafts.insert(agent.id, task);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(CANVAS).inner_margin(24))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt(("thread", agent.id))
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if agent.entries.is_empty() {
+                            ui.add_space(12.0);
+                            ui.heading(format!("What can {} help with?", agent.name));
+                            ui.label(&agent.role);
                         }
-                    }
-                    let mut index = 0;
-                    while index < agent.entries.len() {
-                        let entry = &agent.entries[index];
-                        if matches!(entry.kind, EntryKind::Activity) {
-                            let start = index;
-                            while index < agent.entries.len() && matches!(agent.entries[index].kind, EntryKind::Activity) {
-                                index += 1;
-                            }
-                            egui::CollapsingHeader::new(RichText::new(format!("Agent activity · {} steps", index - start)).size(12.0).color(MUTED))
+                        let mut index = 0;
+                        while index < agent.entries.len() {
+                            let entry = &agent.entries[index];
+                            if matches!(entry.kind, EntryKind::Activity) {
+                                let start = index;
+                                while index < agent.entries.len()
+                                    && matches!(agent.entries[index].kind, EntryKind::Activity)
+                                {
+                                    index += 1;
+                                }
+                                egui::CollapsingHeader::new(
+                                    RichText::new(format!(
+                                        "Agent activity · {} steps",
+                                        index - start
+                                    ))
+                                    .size(12.0)
+                                    .color(MUTED),
+                                )
                                 .id_salt((agent.id, start))
                                 .show(ui, |ui| {
                                     for activity in &agent.entries[start..index] {
-                                        ui.add(egui::Label::new(RichText::new(&activity.text).size(12.0).color(MUTED)).selectable(true).wrap());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&activity.text)
+                                                    .size(12.0)
+                                                    .color(MUTED),
+                                            )
+                                            .selectable(true)
+                                            .wrap(),
+                                        );
                                     }
                                 });
-                            ui.add_space(6.0);
-                            continue;
-                        }
-                        let (label, fill, color) = match &entry.kind {
-                            EntryKind::User => ("You", Color32::from_rgb(238, 237, 230), INK),
-                            EntryKind::Reply => (agent.name.as_str(), Color32::WHITE, INK),
-                            EntryKind::Activity => unreachable!(),
-                            EntryKind::Error => ("Needs attention", Color32::from_rgb(253, 235, 232), Color32::from_rgb(155, 48, 41)),
-                        };
-                        egui::Frame::new().fill(fill).corner_radius(12).inner_margin(18).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(label).strong().color(color).size(12.0));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.small_button("Copy").clicked() { ctx.copy_text(entry.text.clone()); }
+                                ui.add_space(6.0);
+                                continue;
+                            }
+                            let (label, fill, color) = match &entry.kind {
+                                EntryKind::User => ("You", Color32::from_rgb(238, 237, 230), INK),
+                                EntryKind::Reply => (agent.name.as_str(), Color32::WHITE, INK),
+                                EntryKind::Activity => unreachable!(),
+                                EntryKind::Error => (
+                                    "Needs attention",
+                                    Color32::from_rgb(253, 235, 232),
+                                    Color32::from_rgb(155, 48, 41),
+                                ),
+                            };
+                            egui::Frame::new()
+                                .fill(fill)
+                                .corner_radius(12)
+                                .inner_margin(18)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(label).strong().color(color).size(12.0),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui.small_button("Copy").clicked() {
+                                                    ctx.copy_text(entry.text.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add(
+                                        egui::Label::new(RichText::new(&entry.text).color(color))
+                                            .selectable(true)
+                                            .wrap(),
+                                    );
                                 });
-                            });
-                            ui.add(egui::Label::new(RichText::new(&entry.text).color(color)).selectable(true).wrap());
-                        });
-                        ui.add_space(10.0);
-                        index += 1;
-                    }
-                });
-        });
+                            ui.add_space(10.0);
+                            index += 1;
+                        }
+                    });
+            });
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
@@ -461,11 +480,7 @@ impl Desktop {
             .default_width(430.0)
             .show(ctx, |ui| {
                 ui.label("Name");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.name)
-                        .hint_text("e.g. Alex")
-                        .desired_width(f32::INFINITY),
-                );
+                ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
                 ui.label("Role and instructions");
                 ui.add(
                     egui::TextEdit::multiline(&mut self.role)
@@ -574,14 +589,13 @@ impl eframe::App for Desktop {
             if self.show_files {
                 self.files_panel(ctx, agent);
             }
-            let teammate = agents.iter().find(|peer| peer.id != agent.id);
-            self.conversation(ctx, agent, teammate);
+            self.conversation(ctx, agent);
         } else {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(100.0);
-                    ui.heading("Build your team");
-                    ui.label("Create an agent, give it a role, and hand off your first task.");
+                    ui.heading("Create your first teammate");
+                    ui.label("Choose a name and what you want it to help with.");
                     if ui.button("Create a teammate").clicked() {
                         self.creating = true;
                     }

@@ -13,6 +13,7 @@ void mali_install_updater(NSMenu *menu);
 @property(nonatomic) NSMenuItem *statusItem;
 @property(nonatomic) NSMenuItem *listenItem;
 @property(nonatomic) NSMenuItem *loginItem;
+@property(nonatomic, weak) NSWindow *mainWindow;
 @property(nonatomic) NSString *status;
 @property(nonatomic) AVAudioEngine *engine;
 @property(nonatomic) SFSpeechRecognizer *recognizer;
@@ -33,6 +34,7 @@ void mali_install_updater(NSMenu *menu);
 @property(nonatomic) BOOL tapped;
 @property(nonatomic) void (*command)(const char *);
 @property(nonatomic) void (*quit)(void);
+@property(nonatomic) void (*settings)(void);
 - (void)start;
 @end
 
@@ -53,10 +55,16 @@ void mali_install_updater(NSMenu *menu);
     [NSApp unhide:nil];
     if (@available(macOS 14.0, *)) [NSApp activate];
     else [NSApp activateIgnoringOtherApps:YES];
-    for (NSWindow *window in NSApp.windows) {
-        if (window.canBecomeMainWindow) { [window makeKeyAndOrderFront:nil]; break; }
+    NSWindow *window = self.mainWindow;
+    if (!window) {
+        for (NSWindow *candidate in NSApp.windows) {
+            if (candidate.canBecomeMainWindow) { window = candidate; break; }
+        }
     }
+    if (window.miniaturized) [window deminiaturize:nil];
+    [window makeKeyAndOrderFront:nil];
 }
+- (void)openSettings:(id)sender { [self show:nil]; if (self.settings) self.settings(); }
 - (void)stopCapture {
     self.generation++;
     [self.silenceTimer invalidate]; self.silenceTimer = nil;
@@ -370,9 +378,35 @@ static NSMenuItem *QSMenu(NSMenu *menu, NSString *title, SEL action) {
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
     item.target = native; [menu addItem:item]; return item;
 }
-void qs_install(void (*command)(const char *), void (*quit)(void)) {
+static void QSMainMenu(NSMenu *statusMenu) {
+    if (!NSApp.mainMenu) NSApp.mainMenu = [[NSMenu alloc] initWithTitle:@"Mali"];
+    NSMenuItem *appItem = NSApp.mainMenu.itemArray.firstObject;
+    if (!appItem) {
+        appItem = [[NSMenuItem alloc] initWithTitle:@"Mali" action:nil keyEquivalent:@""];
+        [NSApp.mainMenu addItem:appItem];
+    }
+    if (!appItem.submenu) appItem.submenu = [[NSMenu alloc] initWithTitle:@"Mali"];
+    NSMenu *menu = appItem.submenu;
+    NSInteger index = 0;
+    for (NSMenuItem *item in menu.itemArray) {
+        ++index;
+        if (item.separatorItem) break;
+    }
+    NSMenuItem *settings = [[statusMenu itemWithTitle:@"Settings…"] copy];
+    settings.keyEquivalent = @",";
+    settings.keyEquivalentModifierMask = NSEventModifierFlagCommand;
+    [menu insertItem:settings atIndex:index++];
+#ifdef MALI_SPARKLE
+    [menu insertItem:[[statusMenu itemWithTitle:@"Check for Updates…"] copy] atIndex:index++];
+#endif
+    [menu insertItem:NSMenuItem.separatorItem atIndex:index];
+}
+void qs_install(void (*command)(const char *), void (*quit)(void), void (*settings)(void)) {
     if (native) return;
-    native = [QSNative new]; native.command = command; native.quit = quit;
+    native = [QSNative new]; native.command = command; native.quit = quit; native.settings = settings;
+    for (NSWindow *window in NSApp.windows) {
+        if (window.canBecomeMainWindow) { native.mainWindow = window; break; }
+    }
     native.gate = [QSWakeGate new]; native.speaker = [AVSpeechSynthesizer new]; native.speaker.delegate = native;
     native.pocket = [MaliPocketVoice new];
     native.replies = [NSMutableArray new];
@@ -382,6 +416,7 @@ void qs_install(void (*command)(const char *), void (*quit)(void)) {
     native.statusItem = QSMenu(menu, @"Ready · listening paused", nil);
     [menu addItem:NSMenuItem.separatorItem];
     QSMenu(menu, @"Open Mali", @selector(show:));
+    QSMenu(menu, @"Settings…", @selector(openSettings:));
     native.listenItem = QSMenu(menu, @"Listen for “Daddy’s home”", @selector(toggleListening:));
     [menu addItem:NSMenuItem.separatorItem];
     NSMenu *scope = [[NSMenu alloc] initWithTitle:@"Read replies"];
@@ -401,6 +436,7 @@ void qs_install(void (*command)(const char *), void (*quit)(void)) {
     mali_install_updater(menu);
 #endif
     QSMenu(menu, @"Quit Mali", @selector(quitApp:));
+    QSMainMenu(menu);
     native.item.menu = menu;
     [native setMessage:@"Ready · listening paused"];
     if ([[NSUserDefaults standardUserDefaults] boolForKey:@"QSListening"]) {

@@ -23,18 +23,33 @@ impl Settings {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, hub: &Hub) -> bool {
+    pub fn show(&mut self, ctx: &egui::Context, hub: &Hub, raise: bool) -> bool {
         let mut open = true;
         let mut saved = false;
-        egui::Window::new("Settings")
+        let window = egui::Window::new("Settings")
             .id(egui::Id::new("settings"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .vscroll(true)
             .max_height((ctx.content_rect().height() - 88.0).max(180.0))
             .default_width(430.0)
-            .show(ctx, |ui| saved = self.contents(ui, hub));
+            .show(ctx, |ui| {
+                ui.strong(concat!("Installed version ", env!("CARGO_PKG_VERSION")));
+                #[cfg(mali_updates)]
+                ui.horizontal_wrapped(crate::mac::updates::settings);
+                #[cfg(not(mali_updates))]
+                ui.hyperlink_to(
+                    "View latest release",
+                    "https://github.com/devbellator/mali/releases/latest",
+                );
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_details")
+                    .show(ui, |ui| saved = self.contents(ui, hub));
+            });
+        if raise && let Some(window) = window {
+            ctx.move_to_top(window.response.layer_id);
+        }
         open && !saved
     }
 
@@ -205,11 +220,6 @@ impl Settings {
             if ui.button("Choose voice or wake phrase…").clicked() {
                 crate::mac::options();
             }
-        }
-        #[cfg(mali_updates)]
-        {
-            ui.separator();
-            crate::mac::updates::settings(ui);
         }
         false
     }

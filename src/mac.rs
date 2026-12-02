@@ -7,7 +7,11 @@ use std::sync::{
 };
 
 unsafe extern "C" {
-    fn qs_install(command: extern "C" fn(*const c_char), quit: extern "C" fn());
+    fn qs_install(
+        command: extern "C" fn(*const c_char),
+        quit: extern "C" fn(),
+        settings: extern "C" fn(),
+    );
     fn qs_hide();
     fn qs_reply(text: *const c_char, success: bool);
     fn qs_voice_status() -> *const c_char;
@@ -22,6 +26,7 @@ struct App {
     hub: Hub,
     selected: AtomicU64,
     quitting: AtomicBool,
+    settings_requested: AtomicBool,
 }
 
 static APP: OnceLock<App> = OnceLock::new();
@@ -44,14 +49,6 @@ pub mod updates {
     }
 
     pub fn settings(ui: &mut egui::Ui) {
-        ui.label(egui::RichText::new(concat!("Mali ", env!("CARGO_PKG_VERSION"))).strong());
-        let mut automatic = unsafe { mali_automatic_update_checks() };
-        if ui
-            .checkbox(&mut automatic, "Automatically check for updates")
-            .changed()
-        {
-            unsafe { mali_set_automatic_update_checks(automatic) };
-        }
         if ui
             .add_enabled(
                 unsafe { mali_can_check_for_updates() },
@@ -60,6 +57,13 @@ pub mod updates {
             .clicked()
         {
             unsafe { mali_check_for_updates() };
+        }
+        let mut automatic = unsafe { mali_automatic_update_checks() };
+        if ui
+            .checkbox(&mut automatic, "Automatically check for updates")
+            .changed()
+        {
+            unsafe { mali_set_automatic_update_checks(automatic) };
         }
     }
 }
@@ -71,8 +75,9 @@ pub fn update(ctx: &egui::Context, hub: &Hub, selected: Option<u64>) {
             hub: hub.clone(),
             selected: AtomicU64::new(selected.unwrap_or_default()),
             quitting: AtomicBool::new(false),
+            settings_requested: AtomicBool::new(false),
         });
-        unsafe { qs_install(command, quit) };
+        unsafe { qs_install(command, quit, open_settings) };
     }
     let app = APP.get().unwrap();
     app.selected
@@ -80,6 +85,18 @@ pub fn update(ctx: &egui::Context, hub: &Hub, selected: Option<u64>) {
     if ctx.input(|i| i.viewport().close_requested()) && !app.quitting.load(Ordering::Acquire) {
         ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         unsafe { qs_hide() };
+    }
+}
+
+pub fn take_settings_request() -> bool {
+    APP.get()
+        .is_some_and(|app| app.settings_requested.swap(false, Ordering::AcqRel))
+}
+
+extern "C" fn open_settings() {
+    if let Some(app) = APP.get() {
+        app.settings_requested.store(true, Ordering::Release);
+        app.ctx.request_repaint();
     }
 }
 

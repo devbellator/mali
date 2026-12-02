@@ -4,11 +4,13 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 ## Start on Mac
 
-[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Choose a provider in **Connection & settings**, then select **Create a teammate** and give it a name and a role. Your first workspace starts empty. For a local connection, start Ollama and install a tool-capable model with a command such as `ollama pull qwen3:4b`.
+[Download Mali for Apple silicon](https://devbellator.github.io/mali/) or [build from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. Choose a provider in **Settings**, then select **Create a teammate** and give it a name and a role. Your first workspace starts empty. For a local connection, start Ollama and install a tool-capable model with a command such as `ollama pull qwen3:4b`.
 
 ### Update an existing installation
 
-If you have Mali 0.6.1 or earlier, or Quipshell, quit it and install the download once. Your saved teammates, conversations, files, and connection settings carry over. From 0.7.0 onward, Mali checks for updates while it runs and prompts you when a release is available. To check now, use **Check for Updates…** in Mali’s menu bar. You can change automatic checks in **Connection & settings**. When you accept an update, Mali waits for active agent tasks to finish before it relaunches.
+Open **Settings** at the top of the sidebar or press **⌘,** on Mac. The installed version, **Check for Updates…**, and the automatic update preference appear at the top of Settings in the Mac download. Mali waits for active tasks to finish before restarting for an update.
+
+On 0.7.0, use **Check for Updates…** under Mali’s menu bar icon. On 0.6.1 or earlier, or Quipshell, choose **Quit** from the app menu, install the download once, and open the copy in Applications. Your saved teammates, chats, files, and connection settings carry over.
 
 | Connection | Setup |
 | --- | --- |
@@ -42,7 +44,7 @@ The local app must be running and the Mac awake for agents to work. A guest has 
 - Closing the Mac window leaves Mali available from its speech-bubble menu bar icon. Pick **Open Mali** to return or **Quit Mali** to exit. Choose **Open at Login** on macOS 13 or later to launch on future sign-ins. macOS may ask you to approve the login item.
 - Select your teammate, then use the menu bar item **Listen for “Daddy’s home”**. Grant Microphone and Speech Recognition access. Say **“Daddy’s home”** followed by your command, or pause and give the command within 12 seconds. Pause briefly at the end to submit. **Pause listening** releases the microphone.
 - Wake detection and English transcription run on this Mac while it is awake and Mali is running. On-device US English speech recognition and a microphone are required. The app sends the recognized command to the selected teammate and stores it in the conversation. Ambient transcripts stay in memory and Mali does not save recordings. Anyone in microphone range who says the phrase can activate it.
-- For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. In **Connection & settings → Voice → Read replies aloud**, choose **Off**, **Voice commands**, or **All replies**. All replies includes new final answers to typed and spoken tasks and final answers from delegated teammates. Activity, errors and earlier chat entries stay silent. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
+- For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. In **Settings → Voice → Read replies aloud**, choose **Off**, **Voice commands**, or **All replies**. All replies includes new final answers to typed and spoken tasks and final answers from delegated teammates. Activity, errors and earlier chat entries stay silent. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
 
 ### Use your own voice with Pocket TTS
 

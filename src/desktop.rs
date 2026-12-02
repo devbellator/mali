@@ -73,7 +73,8 @@ impl Desktop {
         self.styled = true;
     }
 
-    fn roster(&mut self, ctx: &egui::Context, agents: &[Agent]) {
+    fn roster(&mut self, ctx: &egui::Context, agents: &[Agent]) -> bool {
+        let mut open_settings = false;
         egui::SidePanel::left("teammates")
             .default_width(250.0)
             .width_range(210.0..=320.0)
@@ -84,8 +85,22 @@ impl Desktop {
             )
             .show(ctx, |ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new("Mali").size(23.0).strong());
-                ui.add_space(20.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Mali").size(23.0).strong());
+                    ui.small(env!("CARGO_PKG_VERSION"));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        open_settings = ui.button("Settings").clicked();
+                    });
+                });
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(self.hub.connection().backend.label())
+                            .size(11.0)
+                            .color(MUTED),
+                    )
+                    .truncate(),
+                );
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Agents").strong().color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -99,9 +114,8 @@ impl Desktop {
                     });
                 });
                 ui.add_space(6.0);
-                let list_height = (ui.available_height() - 92.0).max(0.0);
                 egui::ScrollArea::vertical()
-                    .max_height(list_height)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
                         for agent in agents {
                             let selected = self.selected == Some(agent.id);
@@ -183,20 +197,8 @@ impl Desktop {
                             );
                         }
                     });
-                ui.add_space((ui.available_height() - 78.0).max(8.0));
-                ui.separator();
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(self.hub.connection().backend.label())
-                            .size(11.0)
-                            .color(MUTED),
-                    )
-                    .truncate(),
-                );
-                if ui.button("Connection & settings").clicked() {
-                    self.settings = Some(crate::settings::Settings::new(self.hub.connection()));
-                }
             });
+        open_settings
     }
 
     fn files_panel(&mut self, ctx: &egui::Context, agent: &Agent) {
@@ -574,9 +576,12 @@ impl eframe::App for Desktop {
         if !agents.iter().any(|agent| Some(agent.id) == self.selected) {
             self.selected = agents.first().map(|agent| agent.id);
         }
-        self.roster(ctx, &agents);
+        let open_settings = self.roster(ctx, &agents);
         #[cfg(target_os = "macos")]
-        crate::mac::update(ctx, &self.hub, self.selected);
+        let open_settings = {
+            crate::mac::update(ctx, &self.hub, self.selected);
+            crate::mac::take_settings_request() || open_settings
+        };
         if let Some(agent) = agents.iter().find(|agent| Some(agent.id) == self.selected) {
             let dropped = ctx.input(|input| input.raw.dropped_files.clone());
             for file in dropped {
@@ -632,8 +637,12 @@ impl eframe::App for Desktop {
         {
             self.computer = None;
         }
+        if open_settings {
+            self.settings
+                .get_or_insert_with(|| crate::settings::Settings::new(self.hub.connection()));
+        }
         if let Some(settings) = &mut self.settings
-            && !settings.show(ctx, &self.hub)
+            && !settings.show(ctx, &self.hub, open_settings)
         {
             self.settings = None;
         }

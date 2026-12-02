@@ -4,7 +4,7 @@ Mali is a native Rust desktop app for working with a team of AI agents. Pick a t
 
 ## Start on Mac
 
-Build **Mali.app** using the instructions below, move it to Applications, and open it. If you are upgrading from Quipshell, quit it before opening Mali. Select **Connection & settings** in the sidebar and choose a model connection. For local models, start Ollama and install a tool-capable model, for example with `ollama pull qwen3:4b`.
+[Download Mali for Apple silicon and start your first task](https://devbellator.github.io/mali/), or [build Mali from source](#build-and-verify). Unzip the download, move **Mali.app** to Applications, and open it. If you are upgrading from Quipshell, quit it before opening Mali. Select **Connection & settings** in the sidebar and choose a model connection. For local models, start Ollama and install a tool-capable model, for example with `ollama pull qwen3:4b`.
 
 | Connection | Setup |
 | --- | --- |

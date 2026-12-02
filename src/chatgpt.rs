@@ -134,6 +134,22 @@ struct Vault {
     registrations: Vec<Registration>,
 }
 
+impl Vault {
+    fn prepare_host_id(&mut self) -> Result<bool, String> {
+        if !self.host_id.is_empty() && !self.host_id.starts_with("mali:") {
+            return Ok(false);
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes)
+            .map_err(|_| "Cannot create a secure ChatGPT host identifier.")?;
+        self.host_id = uuid::Builder::from_random_bytes(bytes)
+            .into_uuid()
+            .urn()
+            .to_string();
+        Ok(true)
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Registration {
     account: Account,
@@ -275,8 +291,7 @@ pub fn begin_sign_in(selected_client_id: Option<String>) -> Result<SignIn, Strin
     let (host_id, existing) = {
         let _guard = credentials_lock()?;
         let mut vault = load()?;
-        if vault.host_id.is_empty() {
-            vault.host_id = format!("mali:{}", random()?);
+        if vault.prepare_host_id()? {
             save(&vault)?;
         }
         let existing = selected_client_id
@@ -1069,6 +1084,69 @@ fn message(response: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_host_ids_are_unique_uuid_v4_urns() {
+        let mut first = Vault::default();
+        let mut second = Vault::default();
+        assert!(first.prepare_host_id().unwrap());
+        assert!(second.prepare_host_id().unwrap());
+        assert_ne!(first.host_id, second.host_id);
+        for vault in [first, second] {
+            let id = uuid::Uuid::parse_str(&vault.host_id).unwrap();
+            assert_eq!(id.get_version(), Some(uuid::Version::Random));
+            assert_eq!(id.get_variant(), uuid::Variant::RFC4122);
+            assert_eq!(vault.host_id, id.urn().to_string());
+        }
+    }
+
+    #[test]
+    fn legacy_host_migration_preserves_registrations_and_persisted_identity() {
+        let mut vault: Vault = serde_json::from_value(serde_json::json!({
+            "host_id": "mali:test-host",
+            "registrations": [{
+                "account": {
+                    "client_id": "test-client", "subject": "test-subject", "email": "",
+                    "signed_in": true, "plan_enabled": true
+                },
+                "tokens": {
+                    "access_token": "test-access", "refresh_token": "test-refresh",
+                    "id_token": "test-identity", "scopes": ["openid"], "expires_at": 12345
+                }
+            }]
+        }))
+        .unwrap();
+        let registrations = serde_json::to_value(&vault.registrations).unwrap();
+        assert!(vault.prepare_host_id().unwrap());
+        assert_eq!(
+            uuid::Uuid::parse_str(&vault.host_id).unwrap().get_version(),
+            Some(uuid::Version::Random)
+        );
+        assert_eq!(
+            serde_json::to_value(&vault.registrations).unwrap(),
+            registrations
+        );
+        let saved = serde_json::to_string(&vault).unwrap();
+        let mut reloaded: Vault = serde_json::from_str(&saved).unwrap();
+        assert!(!reloaded.prepare_host_id().unwrap());
+        assert_eq!(serde_json::to_string(&reloaded).unwrap(), saved);
+    }
+
+    #[test]
+    fn existing_host_ids_are_preserved() {
+        for host_id in [
+            "urn:uuid:50c7f124-77b7-4e31-b39f-bde235e46bdd",
+            "urn:ietf:params:oauth:jwk-thumbprint:sha-256:existing-thumbprint",
+            "did:key:existing-key",
+        ] {
+            let mut vault = Vault {
+                host_id: host_id.into(),
+                ..Vault::default()
+            };
+            assert!(!vault.prepare_host_id().unwrap());
+            assert_eq!(vault.host_id, host_id);
+        }
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

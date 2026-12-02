@@ -1,6 +1,6 @@
 [package]
 name = "mali"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 description = "A desktop workspace for a team of AI agents"
 repository = "https://github.com/devbellator/mali"
@@ -12,6 +12,7 @@ base64 = "0.23"
 getrandom = "0.4"
 sha2 = "0.10"
 url = "2"
+uuid = { version = "1", default-features = false }
 jsonwebtoken = { version = "10", default-features = false, features = ["rust_crypto"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 directories = "6"

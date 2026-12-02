@@ -4,7 +4,7 @@ use crate::runtime;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -97,7 +97,8 @@ impl Hub {
         let path = root.join("team.json");
         let (mut agents, mut changed): (Vec<Agent>, bool) = match File::open(path) {
             Ok(file) => (
-                serde_json::from_reader(file).map_err(|e| format!("Cannot load team.json: {e}"))?,
+                serde_json::from_reader(BufReader::new(file))
+                    .map_err(|e| format!("Cannot load team.json: {e}"))?,
                 false,
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
@@ -233,7 +234,11 @@ impl Hub {
         let mut next = stored.as_ref().clone();
         let result = update(&mut next)?;
         let mut file = NamedTempFile::new_in(&self.shared.root).map_err(err)?;
-        serde_json::to_writer(&mut file, &next).map_err(err)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer(&mut writer, &next).map_err(err)?;
+            writer.flush().map_err(err)?;
+        }
         file.as_file().sync_all().map_err(err)?;
         file.persist(self.shared.root.join("team.json"))
             .map_err(err)?;

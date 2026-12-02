@@ -86,7 +86,7 @@ xcrun notarytool store-credentials MaliNotary
 MALI_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" MALI_NOTARY_PROFILE=MaliNotary ./bundle-macos.sh --notarize
 ```
 
-The distribution build signs with the hardened runtime and a secure timestamp, waits for Apple’s acceptance, staples the ticket to the app and checks the extracted ZIP with Gatekeeper before exposing the files. Publish that ZIP with your GitHub release. The v0.6.0 download is ad-hoc signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
+The distribution build signs with the hardened runtime and a secure timestamp, waits for Apple’s acceptance, staples the ticket to the app and checks the extracted ZIP with Gatekeeper before exposing the files. Publish that ZIP with your GitHub release. The [release notes](https://github.com/devbellator/mali/releases/latest) identify how each download was signed. [Apple’s notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow)
 
 ### Tests
 

@@ -1,0 +1,23 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    ready)
+        i=0
+        until test -f /tmp/qs-ready && xdpyinfo >/dev/null 2>&1; do
+            i=$((i + 1))
+            [ "$i" -lt 100 ] || exit 1
+            sleep .1
+        done
+        ;;
+    screen) exec scrot --silent --overwrite - ;;
+    title) exec xdotool getactivewindow getwindowname ;;
+    editor)
+        window=$(xdotool search --onlyvisible --class mousepad 2>/dev/null | tail -1)
+        if [ -n "$window" ]; then exec xdotool windowactivate --sync "$window"; fi
+        export DBUS_SESSION_BUS_ADDRESS
+        DBUS_SESSION_BUS_ADDRESS=$(cat /tmp/qs-bus)
+        exec mousepad "$HOME/Documents/Notebook.txt"
+        ;;
+    browser) exec netsurf-gtk about:welcome ;;
+    *) exit 2 ;;
+esac

@@ -1,0 +1,98 @@
+# Mali
+
+Mali is a native Rust desktop app for working with a team of AI agents. Pick a teammate, send a task, and follow the conversation. Teammates can consult each other and create files in their own folders. The app is an independent implementation inspired by [Grok Bot](https://grok.com/news/designing-grok-bot).
+
+## Start on Mac
+
+Build **Mali.app** using the instructions below, move it to Applications, and open it. If you are upgrading from Quipshell, quit it before opening Mali. Select **Connection & settings** in the sidebar and choose a model connection. For local models, start Ollama and install a tool-capable model, for example with `ollama pull qwen3:4b`.
+
+| Connection | Setup |
+| --- | --- |
+| Ollama on this device | Start [Ollama](https://ollama.com/download) and select your installed model under each teammate’s profile. The starter tag is `qwen3:4b`. |
+| Ollama account | Select **Open Ollama to sign in** and sign in to your account. Choose a cloud tag such as `gemma4:cloud`, then **Save connection**. Your Ollama plan’s usage limits apply. [Ollama Cloud](https://docs.ollama.com/cloud) |
+| Ollama Cloud API | Paste an [Ollama API key](https://ollama.com/settings/keys), choose a hosted model such as `gemma4:31b`, then save. |
+| Grok (xAI API) | Paste a key from the [xAI API Console](https://console.x.ai/) and choose an API model such as `grok-4.7`. Grok chat subscriptions and xAI API usage have separate billing. [xAI account FAQ](https://docs.x.ai/console/faq/accounts) |
+
+Ollama is the subscription connection available in this release. OpenAI offers a separate Sign in with ChatGPT integration for local open-source apps and eligible Plus and Pro accounts. Mali does not yet include that connection. [OpenAI’s integration guide](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt)
+
+Cloud model selection applies to all teammates. Tasks send recent conversation, role instructions, and any file contents the agent reads to that provider. A switch applies to future tasks and can include earlier chat in their context. On macOS, pasted keys are stored in the login Keychain. To replace one, paste the new value and save. **Remove saved key** deletes the selected provider’s Keychain entry. You can also supply `OLLAMA_API_KEY` or `XAI_API_KEY` in the launch environment. A saved key takes precedence. Saving the connection validates its settings locally. The first task checks access with the provider.
+
+## Give a teammate a computer
+
+1. Open [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) on your Mac.
+2. In Mali choose **Robin → Computer → Start computer**. First start downloads and builds a Linux desktop image. Finch and future teammates reuse the image and get their own screens and home folders.
+3. Send Robin this task in chat: **“On your Linux desktop, put the text ‘Meeting at noon’ into the open Notebook.txt and save it.”** Open **Computer** to watch the editor.
+4. Choose **Take control** to click, type, send shortcuts, or open the editor or browser. **Hand back to agent** returns control. If a chat task ended while waiting for you, send **“Continue on your desktop.”**
+
+Each desktop opens Mousepad with `~/Documents/Notebook.txt` and includes the lightweight NetSurf browser. Modern sites that require extensive JavaScript may need a different browser. Tool-capable models can read window titles, launch apps, type and press keys. Visual tasks such as clicking a particular item require a model that supports both screenshots and tools. Viewing the screen yourself works independently of the model.
+
+Save documents before selecting **Stop computer**. Mali retains the teammate’s home in a Docker named volume and reconnects using the desktop identity in the app workspace. **Files** in the sidebar opens the teammate’s separate chat work folder. Back up the app workspace and the Docker home volumes together to restore both. [Docker volume storage](https://docs.docker.com/engine/storage/volumes/)
+
+The local app must be running and the Mac awake for agents to work. A guest has outbound network access through Docker and can reach services available on that network. Mali mounts only that teammate’s home volume, uses an unprivileged guest account and publishes no desktop ports. Screenshots requested by an agent are sent to its selected model provider. Taking control blocks new agent input and captures until handback. For jobs that continue while the Mac sleeps, see the [always-on server design](CLOUD.md).
+
+## Menu bar and voice
+
+- Closing the Mac window leaves Mali available from its speech-bubble menu bar icon. Pick **Open Mali** to return or **Quit Mali** to exit. Choose **Open at Login** on macOS 13 or later to launch on future sign-ins. macOS may ask you to approve the login item.
+- Select your teammate, then use the menu bar item **Listen for “Daddy’s home”**. Grant Microphone and Speech Recognition access. Say **“Daddy’s home, draft a kickoff checklist”**, or say the wake phrase, pause, and give the command within 12 seconds. Pause briefly at the end to submit. **Pause listening** releases the microphone.
+- Wake detection and English transcription run on this Mac while it is awake and Mali is running. On-device US English speech recognition and a microphone are required. The app sends the recognized command to the selected teammate and stores it in the conversation. Ambient transcripts stay in memory and Mali does not save recordings. Anyone in microphone range who says the phrase can activate it.
+- For replies in your voice, create a **Personal Voice** in **System Settings → Accessibility → Personal Voice** (under **Speech** on newer macOS), record Apple’s prompts, and enable **Allow applications to use your Personal Voice**. Then choose **Use my Personal Voice…** in Mali and grant access. If more than one personal voice is available, choose yours. This requires a supported Apple silicon Mac with macOS 14 or later. **Use system voice** also works without training. Spoken replies apply to voice commands. [Apple’s Personal Voice guide](https://support.apple.com/en-us/104993)
+
+### Use your own voice with Pocket TTS
+
+1. Make a short, clean recording of yourself speaking and save it as a 16-bit PCM WAV file on your Mac. Pocket TTS uses this clip as a reference. You can use a new recording by restarting the voice server with a different file.
+2. Install `uv`, accept Kyutai’s voice-model terms on Hugging Face, and sign in locally using `uvx hf auth login`. [uv installation](https://docs.astral.sh/uv/getting-started/installation/) · [Kyutai model access](https://huggingface.co/kyutai/pocket-tts)
+3. Start the server in Terminal with the command below. Replace the sample path with your recording and leave the process running.
+
+```sh
+uvx pocket-tts serve --host 127.0.0.1 --port 7984 --default-voice "$HOME/Music/my-voice.wav"
+```
+
+4. Choose **Use local Pocket TTS** from Mali’s menu bar. It plays a greeting, then uses that voice for replies to spoken commands. Mali sends reply text to the loopback server and plays the returned audio. Your recording stays on your Mac. The first run downloads model weights. [Pocket TTS source](https://github.com/kyutai-labs/pocket-tts) · [Server options](https://kyutai-labs.github.io/pocket-tts/CLI%20Commands/serve/)
+
+## Try a handoff
+
+Select **Robin** and send this task.
+
+> Ask Finch to create kickoff.md in Finch’s folder with three project kickoff checks. When Finch replies, tell me where to find the file.
+
+Expand the activity in Robin’s conversation to see the handoff. Select **Finch → Files** to read the result or open its folder. Drop a UTF-8 text file into a teammate’s window to provide a draft for editing. Each teammate handles one task at a time and can consult one available teammate per task.
+
+## Storage
+
+Profiles, chats, model settings and agent files persist in the OS application data directory. Each teammate can list, read and create files up to 64 KiB with the extensions `.md`, `.txt`, `.csv`, `.json`, and `.log`. Agents save revisions under new filenames.
+
+Set `MALI_DATA` to choose another workspace. `MALI_PORT` changes the local Ollama port from 11434. `MALI_MODEL` sets the starting local model for new profiles. Existing profiles keep their saved local model. Mali reopens an existing Quipshell workspace, Keychain entries and Linux homes. The corresponding `QUIPSHELL_*` environment variables still work. One running instance owns each workspace. A forced quit marks unfinished tasks as interrupted on the next launch.
+
+## Build and verify
+
+Install stable Rust and the native build tools for your platform. On macOS, use Xcode or Command Line Tools with a macOS 14 or newer SDK. Build the Mac app bundle with the following command.
+
+```sh
+./bundle-macos.sh
+```
+
+Open `dist/Mali.app`. The script uses a local ad hoc signature. For source builds on other desktop platforms, use `cargo run --release --locked`. The menu bar, wake listening, Keychain and Personal Voice integrations are specific to macOS.
+
+```sh
+cargo test --locked
+cargo test --locked --bin mali model_driven_consultation -- --ignored
+```
+
+To exercise two real Linux desktops, start Docker and run `cargo test --locked --bin mali desktop_task_controls -- --ignored`. This checks tool dispatch, screenshots, manual takeover, browser launch and independent documents after reopening the workspace.
+
+The model_driven_consultation command uses a temporary loopback model server to exercise a multi-agent file handoff. On macOS the wake gate can be tested independently of microphone permissions.
+
+```sh
+clang -fobjc-arc -framework Foundation native/wake.m native/wake_test.m -o /tmp/mali-wake-test
+/tmp/mali-wake-test
+```
+
+On a Mac with audio output, run `python3 native/test_pocket.py` to check Pocket TTS playback using a short silent WAV. Stop the local Pocket TTS server first so the fixture can use port 7984.
+
+For a live integration test, start Ollama with a tool-capable model and use its installed tag.
+
+```sh
+MALI_MODEL=qwen3:4b cargo test --locked --bin mali live_agent_delegates_file_creation -- --ignored --nocapture
+```
+
+The optional `mali-chat` binary provides the earlier standalone terminal chat. Mali’s source is [MIT licensed](LICENSE). Model weights and hosted services have their own terms.

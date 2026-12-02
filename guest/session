@@ -1,0 +1,24 @@
+#!/bin/sh
+set -eu
+printf '%s\n' "$DBUS_SESSION_BUS_ADDRESS" > /tmp/qs-bus
+rm -f /tmp/.X1-lock /tmp/.X11-unix/X1 /tmp/qs-ready
+Xvfb :1 -screen 0 960x600x24 -nolisten tcp -noreset &
+i=0
+until xdpyinfo >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 100 ] || exit 1
+    sleep .1
+done
+openbox &
+wm=$!
+until xprop -root _NET_SUPPORTING_WM_CHECK | grep -q 'window id'; do
+    kill -0 "$wm"
+    sleep .1
+done
+tint2 >/tmp/panel.log 2>&1 &
+mkdir -p "$HOME/Documents"
+touch "$HOME/Documents/Notebook.txt"
+mousepad "$HOME/Documents/Notebook.txt" >/tmp/editor.log 2>&1 &
+xdotool search --sync --onlyvisible --class mousepad >/dev/null
+touch /tmp/qs-ready
+wait "$wm"

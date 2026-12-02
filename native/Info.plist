@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>Mali</string>
+	<key>CFBundleExecutable</key>
+	<string>mali</string>
+	<key>CFBundleIdentifier</key>
+	<string>org.quipshell.desktop</string>
+	<key>CFBundleName</key>
+	<string>Mali</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.5.0</string>
+	<key>CFBundleVersion</key>
+	<string>5</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.productivity</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Listen for your wake phrase and dictate a command to your selected teammate.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Recognize the wake phrase and your command on this Mac.</string>
+</dict>
+</plist>

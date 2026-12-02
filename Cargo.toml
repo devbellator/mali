@@ -1,0 +1,22 @@
+[package]
+name = "mali"
+version = "0.5.0"
+edition = "2024"
+description = "A desktop workspace for a team of AI agents"
+repository = "https://github.com/devbellator/mali"
+default-run = "mali"
+license = "MIT"
+
+[dependencies]
+base64 = "0.23"
+getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
+directories = "6"
+eframe = { version = "=0.33.3", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+ureq = { version = "3", default-features = false, features = ["json", "rustls"] }
+
+[build-dependencies]
+cc = "1"
